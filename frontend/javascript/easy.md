@@ -271,3 +271,177 @@ validateCard(card)
 
 ---
 
+## JS-E7 · The Dashboard Numbers That Don't Add Up
+
+**Concept:** Array methods — `map`, `filter`, `reduce`
+
+<details>
+<summary>📋 Scenario</summary>
+
+Dashboard sums revenue:
+
+```js
+orders.map(o => o.amount).reduce((a, b) => a + b)
+```
+
+Bug: some `order.amount` values are strings from a CSV import. `"150" + 200` produces `"150200"`.
+
+</details>
+
+**Ask:** Why did `map` not catch this? How do you fix the pipeline and prevent recurrence?
+
+<details>
+<summary>✅ Expected Signals</summary>
+
+```js
+orders
+  .map(o => Number(o.amount))
+  .filter(n => !isNaN(n))
+  .reduce((a, b) => a + b, 0) // 0 prevents "no orders" throw
+```
+
+- `map` doesn't transform types unless you tell it to
+- `+` operator does string concatenation when either operand is a string
+- TypeScript would catch this if `amount` were typed as `number`
+
+</details>
+
+<details>
+<summary>🔗 Follow-up</summary>
+
+- `flatMap` for one-to-many transforms
+- `reduce` with an accumulator object (groupBy pattern)
+- TypeScript `strict` catching the string/number mismatch
+
+</details>
+
+---
+
+## JS-E8 · The Config Merge That Loses Nested Keys
+
+**Concept:** Destructuring
+
+<details>
+<summary>📋 Scenario</summary>
+
+```js
+function init({ host, port, options: { timeout, retries } = {} }) { ... }
+```
+
+- `init({ host: 'localhost', port: 3000 })` — works ✅  
+- `init({ host: 'localhost', port: 3000, options: { timeout: 5000 } })` — `retries` is `undefined`, later code does `for (let i = 0; i < retries; i++)` → infinite loop with `NaN` ❌
+
+</details>
+
+**Ask:** Why doesn't the default `= {}` save us here? How do you properly default nested destructured values?
+
+<details>
+<summary>✅ Expected Signals</summary>
+
+- `= {}` only applies when `options` is `undefined`
+- When `options` is `{ timeout: 5000 }`, the default is **skipped** — `retries` is simply absent
+- **Fix:** default each nested field:
+  ```js
+  { timeout = 3000, retries = 3 } = {}
+  ```
+- Or use a default-merge pattern:
+  ```js
+  const opts = { timeout: 3000, retries: 3, ...options };
+  ```
+
+</details>
+
+<details>
+<summary>🔗 Follow-up</summary>
+
+- Destructuring in function signatures vs body (readability trade-off)
+- Rest in destructuring (`{ known, ...rest }`)
+- Aliased destructuring (`{ host: hostname }`)
+
+</details>
+
+---
+
+## JS-E9 · The Array Copy That Mutated the Original
+
+**Concept:** Spread and rest operators
+
+<details>
+<summary>📋 Scenario</summary>
+
+```js
+const sorted = [...users].sort(byName); // ✅ Works — original order preserved
+
+const copy = [...users];
+copy[0].name = 'REDACTED';
+// ❌ users[0].name is now 'REDACTED' too!
+```
+
+Bug filed: "copying the array doesn't work."
+
+</details>
+
+**Ask:** Why did spread protect against `sort` mutation but not against property mutation?
+
+<details>
+<summary>✅ Expected Signals</summary>
+
+- Spread creates a **shallow copy** — new array, same object references
+- `sort()` mutates the array itself (reorders) → new array protects original ordering
+- But objects inside are shared references → property changes affect both
+- **Fix:** `structuredClone(users)` or `users.map(u => ({...u}))` for one level deep
+
+</details>
+
+<details>
+<summary>🔗 Follow-up</summary>
+
+- `structuredClone` limitations (no functions, no DOM nodes)
+- Rest parameters in functions (`...args`)
+- Spread in object literals for shallow merge
+
+</details>
+
+---
+
+## JS-E10 · The SQL Injection in a Template Literal
+
+**Concept:** Template literals
+
+<details>
+<summary>📋 Scenario</summary>
+
+```js
+const q = `SELECT * FROM users WHERE name = '${userInput}'`;
+```
+
+Code review flags SQL injection risk. Dev argues "it's not string concatenation, it's a template literal, so it's safe."
+
+</details>
+
+**Ask:** Why is this NOT safe? What's the proper way to build parameterized queries?
+
+<details>
+<summary>✅ Expected Signals</summary>
+
+- Template literals are syntactic sugar for concatenation, **not** sanitization
+- Proper fix: parameterized queries
+  ```js
+  db.query('SELECT ... WHERE name = $1', [userInput])
+  ```
+- Tagged templates CAN sanitize (like `html` in lit-html), but bare template literals do not
+- Knows the difference between *interpolation* and *parameterization*
+
+</details>
+
+<details>
+<summary>🔗 Follow-up</summary>
+
+- Tagged template literals (`sql`, `css` in styled-components)
+- `String.raw`
+- Multi-line strings vs template literals
+
+</details>
+
+---
+
