@@ -445,3 +445,233 @@ Code review flags SQL injection risk. Dev argues "it's not string concatenation,
 
 ---
 
+## JS-E11 · The Validation That Passes for Null
+
+**Concept:** `typeof` and `instanceof`
+
+<details>
+<summary>📋 Scenario</summary>
+
+```js
+if (typeof data === 'object') {
+  processObject(data); // 💥 Crashes when data is null
+}
+```
+
+`typeof null === 'object'` — `null` slips through and `processObject` tries to access `null.id`.
+
+</details>
+
+**Ask:** Why is `typeof null` an object? How do you properly type-check in JS?
+
+<details>
+<summary>✅ Expected Signals</summary>
+
+- `typeof null === 'object'` is a **legacy bug** in JS (since 1995, can't be fixed without breaking the web)
+- Proper null check: `data !== null && typeof data === 'object'`
+- For arrays: `Array.isArray()`
+- For class instances: `instanceof`
+- `typeof` returns `'function'` for functions, `'undefined'` for undefined
+
+</details>
+
+<details>
+<summary>🔗 Follow-up</summary>
+
+- `instanceof` pitfalls across iframes/realms
+- `Symbol.hasInstance`
+- TypeScript type guards (`is` keyword), discriminated unions
+
+</details>
+
+---
+
+## JS-E12 · The Date That Became `"undefined"` in Storage
+
+**Concept:** JSON `parse`/`stringify` gotchas
+
+<details>
+<summary>📋 Scenario</summary>
+
+State stored to localStorage:
+
+```js
+localStorage.setItem('state', JSON.stringify(state));
+```
+
+State includes a `Map`, a `Date`, a `Set`, and a function. After `JSON.parse`:
+
+| Type | Result |
+|------|--------|
+| `Map` | `{}` |
+| `Date` | ISO string (stays a string) |
+| `Set` | `{}` |
+| Function | Gone entirely |
+
+</details>
+
+**Ask:** What does `JSON.stringify` drop or transform, and how do you handle these types?
+
+<details>
+<summary>✅ Expected Signals</summary>
+
+- Drops: functions, `undefined`, Symbols
+- `Map`/`Set` → `{}` (no JSON representation)
+- `Date` → ISO string (but `JSON.parse` doesn't convert back)
+- **Fix:** custom `replacer`/`reviver` functions, or `superjson`, or serialize Map/Set as arrays
+- Knows `toJSON()` method on objects is called by stringify
+
+</details>
+
+<details>
+<summary>🔗 Follow-up</summary>
+
+- Circular reference handling (`JSON.stringify` throws)
+- `structuredClone` as deep copy alternative (handles Map/Set/Date natively)
+- `BigInt` serialization failure
+
+</details>
+
+---
+
+## JS-E13 · The Event Handler That Lost `this`
+
+**Concept:** `this` keyword
+
+<details>
+<summary>📋 Scenario</summary>
+
+Class-based React component (legacy codebase):
+
+```jsx
+class Timer extends Component {
+  handleClick() {
+    this.setState({...}) // 💥 Cannot read properties of undefined
+  }
+  render() {
+    return <button onClick={this.handleClick}>Start</button>
+  }
+}
+```
+
+</details>
+
+**Ask:** Why is `this` undefined in the handler? Give three ways to fix it.
+
+<details>
+<summary>✅ Expected Signals</summary>
+
+`this.handleClick` is passed as a callback, losing its `this` binding (strict mode → `undefined`).
+
+**Three fixes:**
+1. `onClick={this.handleClick.bind(this)}` (in render or constructor)
+2. `onClick={() => this.handleClick()}` (arrow wrapper)
+3. Class field: `handleClick = () => { ... }` (arrow captures `this` lexically)
+
+Knows this is why functional components with hooks avoid the problem entirely.
+
+</details>
+
+<details>
+<summary>🔗 Follow-up</summary>
+
+- `call`/`apply`/`bind` mechanics
+- `this` in `setTimeout` callbacks
+- `globalThis`
+- How `this` works in Node.js modules vs browser scripts
+
+</details>
+
+---
+
+## JS-E14 · The Arrow Function That Can't Be a Constructor
+
+**Concept:** Arrow functions vs regular functions
+
+<details>
+<summary>📋 Scenario</summary>
+
+A dev refactors utility functions to arrow functions. One is used as a constructor:
+
+```js
+const User = (name) => { this.name = name; };
+new User('Alice'); // 💥 User is not a constructor
+```
+
+</details>
+
+**Ask:** What can regular functions do that arrow functions cannot? When should you prefer one over the other?
+
+<details>
+<summary>✅ Expected Signals</summary>
+
+**Arrow functions lack:**
+- Own `this` (lexical instead)
+- `arguments` object
+- `prototype` property
+- Cannot be used with `new`
+
+**Prefer arrow for:** callbacks, lexical `this`  
+**Prefer regular (or class) for:** constructors, methods that need `this` binding
+
+`arguments` can be replaced by rest params in arrow functions.
+
+</details>
+
+<details>
+<summary>🔗 Follow-up</summary>
+
+- Arrow functions in object methods (`this` gotcha)
+- Generator functions (can't be arrow)
+- `new.target` in constructors
+- Method shorthand in object literals
+
+</details>
+
+---
+
+## JS-E15 · The Undo Feature That Undoes Everything
+
+**Concept:** Shallow vs deep copy
+
+<details>
+<summary>📋 Scenario</summary>
+
+An editor implements undo by pushing state snapshots:
+
+```js
+history.push(currentState);
+```
+
+User edits a nested property:
+
+```js
+currentState.doc.title = 'New';
+// ALL history entries show the new title!
+```
+
+</details>
+
+**Ask:** Why did this happen, and what's the right copying strategy for undo history?
+
+<details>
+<summary>✅ Expected Signals</summary>
+
+- `history.push(currentState)` pushes a **reference**, not a copy
+- Even `{...currentState}` only shallow-copies one level — `doc` is still shared
+- **Fix:** `structuredClone(currentState)` for true deep copy before pushing
+- Or use immutable data pattern where every edit creates new objects (like Immer's `produce`)
+- Knows the performance trade-off: deep cloning large state on every edit can be expensive
+
+</details>
+
+<details>
+<summary>🔗 Follow-up</summary>
+
+- Immer's structural sharing for efficient immutable updates
+- `structuredClone` vs `JSON.parse(JSON.stringify())` (latter drops functions/dates/Maps)
+- `immutable.js` and when it's worth the dependency
+
+</details>
+
+---
