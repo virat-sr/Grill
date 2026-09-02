@@ -175,3 +175,99 @@ It "works" for `"10" == 10`. But then `"" == 0` passes as valid, and a customer 
 
 ---
 
+## JS-E5 · The Click Handler That Runs After the Modal Closes
+
+**Concept:** Event loop basics
+
+<details>
+<summary>📋 Scenario</summary>
+
+```js
+showModal();
+setTimeout(() => closeModal(), 0);
+doHeavySync();
+```
+
+Developer expects: modal shows → closes immediately → heavy sync runs.  
+Actual: modal flashes because `doHeavySync()` runs before `closeModal()`.
+
+</details>
+
+**Ask:** Explain what happens, in what order, and why.
+
+<details>
+<summary>✅ Expected Signals</summary>
+
+1. Call stack executes `showModal()`
+2. Queues `closeModal` as a **macrotask**
+3. Executes `doHeavySync()` synchronously
+4. Only after the call stack is empty does the event loop pick up `setTimeout` callback
+
+> `setTimeout(fn, 0)` means "as soon as the current call stack is clear," not "immediately"
+
+</details>
+
+<details>
+<summary>🔗 Follow-up</summary>
+
+- Microtasks (`Promise.then`) vs macrotasks (`setTimeout`)
+- `queueMicrotask()`
+- `requestAnimationFrame` timing
+- Node.js `process.nextTick`
+
+</details>
+
+---
+
+## JS-E6 · Callback Hell in the Payment Flow
+
+**Concept:** Callbacks vs Promises
+
+<details>
+<summary>📋 Scenario</summary>
+
+Nested callbacks in a payment flow:
+
+```js
+validateCard(card, (err, valid) => {
+  if (valid) chargeCard(card, amount, (err, receipt) => {
+    if (receipt) sendEmail(receipt, (err) => { ... })
+  })
+})
+```
+
+A new dev must add retry logic on `chargeCard` failure. The nesting makes it nearly impossible.
+
+</details>
+
+**Ask:** Refactor to Promises or async/await. Where does error handling go?
+
+<details>
+<summary>✅ Expected Signals</summary>
+
+```js
+// Promise chain
+validateCard(card)
+  .then(() => chargeCard(card, amount))
+  .then(receipt => sendEmail(receipt))
+  .catch(handleError);
+
+// Or async/await with try/catch
+```
+
+- Error handling centralized in `.catch()` or one `catch` block
+- Knows `util.promisify` converts callback-style Node functions
+
+</details>
+
+<details>
+<summary>🔗 Follow-up</summary>
+
+- `Promise.allSettled` for parallel-but-independent steps
+- Unhandled rejection tracking (`unhandledrejection` event)
+- Retry with exponential backoff using async/await
+
+</details>
+
+---
+
