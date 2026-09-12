@@ -374,3 +374,190 @@ log('info', 'auth-service', msg2);
 
 ---
 
+## JS-M10 · CJS/ESM Interop Headache
+
+**Concept:** Module patterns — ESM vs CommonJS conflicts
+
+<details>
+<summary>📋 Scenario</summary>
+
+You add an ESM-only package (`got@13`) to a CommonJS Node.js project. The app crashes:
+
+```
+ERR_REQUIRE_ESM
+```
+
+Quick fix of `"type": "module"` in `package.json` breaks 20 other files that use `require()` and `__dirname`.
+
+</details>
+
+**Ask:** Walk through your options, with trade-offs for each.
+
+<details>
+<summary>✅ Expected Signals</summary>
+
+| Option | Trade-off |
+|--------|-----------|
+| Dynamic `import()` from CJS | Returns a promise — changes call sites to async |
+| CJS-compatible alternative or older version | May miss features/security fixes |
+| Full ESM migration | `.mjs` or `"type": "module"` + fix `require` → `import`, `__dirname` → `import.meta.dirname` |
+| Bundler that handles both | Added build step complexity |
+
+- `__dirname` replacement: `import.meta.dirname` (Node 21+) or `fileURLToPath(import.meta.url)`
+- This is one of the biggest pain points in the Node ecosystem
+
+</details>
+
+<details>
+<summary>🔗 Follow-up</summary>
+
+- Dual-package publishing (`exports` field with CJS + ESM)
+- `.mjs`/`.cjs` extensions
+- `tsconfig` `moduleResolution` settings
+- Top-level await (ESM only)
+
+</details>
+
+---
+
+## JS-M11 · Search Cancellation
+
+**Concept:** AbortController for fetch
+
+<details>
+<summary>📋 Scenario</summary>
+
+Search-as-you-type fires a `fetch` on every keystroke (after debounce). User types fast — 5 requests in flight. Responses arrive out of order: "reac" results overwrite "react" results. Debounce helps but doesn't eliminate the race.
+
+</details>
+
+**Ask:** How do you cancel stale requests, and what happens to an aborted fetch?
+
+<details>
+<summary>✅ Expected Signals</summary>
+
+```js
+let controller;
+
+function search(query) {
+  controller?.abort();
+  controller = new AbortController();
+  fetch(`/api/search?q=${query}`, { signal: controller.signal })
+    .catch(e => { if (e.name !== 'AbortError') throw e; });
+}
+```
+
+- Create one per request cycle, `abort()` before firing the next
+- Aborted fetch throws `AbortError` — catch and **ignore** (don't show error UI)
+- `signal.reason` for custom abort reasons
+- Signal can be passed to multiple fetches to cancel a group
+
+</details>
+
+<details>
+<summary>🔗 Follow-up</summary>
+
+- `AbortSignal.timeout()` for deadline-based cancellation
+- `AbortSignal.any()` for combining signals
+- Using signal with `addEventListener` for cleanup
+- React `useEffect` cleanup pattern with AbortController
+
+</details>
+
+---
+
+## JS-M12 · Deep Clone Gone Wrong
+
+**Concept:** `structuredClone` vs `JSON.parse(JSON.stringify)`
+
+<details>
+<summary>📋 Scenario</summary>
+
+A form editor deep-clones config for "undo" snapshots:
+
+```js
+JSON.parse(JSON.stringify(config))
+```
+
+Then someone adds a `Date` → becomes a string. Then a `Map` → becomes `{}`. Then `undefined` → disappears.
+
+</details>
+
+**Ask:** What are the limitations of JSON round-tripping, and what's the modern fix?
+
+<details>
+<summary>✅ Expected Signals</summary>
+
+| `JSON.parse(JSON.stringify)` | `structuredClone` |
+|------------------------------|-------------------|
+| ❌ Drops: `undefined`, functions, Symbol keys | ❌ Throws on functions and DOM nodes |
+| ❌ Lossy: `Map`, `Set`, `RegExp`, `Date` | ✅ Handles all of these |
+| ❌ Throws on circular references | ✅ Handles circular references |
+| ✅ Available everywhere | ✅ All modern browsers + Node 17+ |
+
+- If the object has methods, **neither** works — need a manual clone strategy
+
+</details>
+
+<details>
+<summary>🔗 Follow-up</summary>
+
+- Structured clone algorithm (what it covers)
+- `structuredClone` with transferables
+- Immutable data structures as an alternative (Immer)
+- When shallow copy (`{...obj}`, `Object.assign`) is enough
+
+</details>
+
+---
+
+## JS-M13 · Microtask Surprise
+
+**Concept:** Microtask vs macrotask queue ordering
+
+<details>
+<summary>📋 Scenario</summary>
+
+Developer expects `A, B, C, D` in order:
+
+```js
+console.log('A');
+setTimeout(() => console.log('B'), 0);
+Promise.resolve().then(() => console.log('C'));
+console.log('D');
+```
+
+Actual output: **`A, D, C, B`**
+
+</details>
+
+**Ask:** Explain the execution order and the underlying queue model.
+
+<details>
+<summary>✅ Expected Signals</summary>
+
+```
+A  → sync (call stack)
+D  → sync (call stack)
+C  → microtask (Promise.then)
+B  → macrotask (setTimeout)
+```
+
+1. Call stack executes sync code first (`A`, `D`)
+2. ALL microtasks drain before the next macrotask
+3. `queueMicrotask()` as the explicit API
+4. `MutationObserver` callbacks are also microtasks
+
+</details>
+
+<details>
+<summary>🔗 Follow-up</summary>
+
+- `requestAnimationFrame` timing (before repaint, after microtasks)
+- Starvation: infinite microtask loop blocks macrotasks and rendering
+- Node.js `process.nextTick` vs `Promise` microtask ordering
+
+</details>
+
+---
+
