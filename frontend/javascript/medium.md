@@ -561,3 +561,96 @@ B  → macrotask (setTimeout)
 
 ---
 
+## JS-M14 · Error Context Across Boundaries
+
+**Concept:** Error handling patterns — custom errors
+
+<details>
+<summary>📋 Scenario</summary>
+
+API layer catches fetch errors and re-throws them. UI shows "Something went wrong" for everything — network failures, 401s, 422 validation errors, 500s. Support can't distinguish types from logs because all errors are plain `Error` with just a message string.
+
+</details>
+
+**Ask:** Design an error hierarchy that lets both the UI and logging distinguish error types.
+
+<details>
+<summary>✅ Expected Signals</summary>
+
+```js
+class AppError extends Error {
+  constructor(message, { status, retryable } = {}) {
+    super(message);
+    this.name = this.constructor.name;
+    this.status = status;
+    this.retryable = retryable;
+  }
+}
+class NetworkError extends AppError { ... }
+class AuthError extends AppError { ... }
+class ValidationError extends AppError { ... }
+```
+
+- Set `this.name` for proper stack traces
+- `instanceof` checks in catch block to route UI behavior
+- `Error.captureStackTrace` is V8-only
+- **TypeScript alternative:** discriminated union with a `kind` field
+
+</details>
+
+<details>
+<summary>🔗 Follow-up</summary>
+
+- `Error.cause` (ES2022) for chaining errors
+- `AggregateError` for multiple errors
+- Error serialization across worker boundaries (`structuredClone` on errors)
+- TypeScript `unknown` in catch blocks
+
+</details>
+
+---
+
+## JS-M15 · Narrowing a Union Type
+
+**Concept:** TypeScript generics and type narrowing
+
+<details>
+<summary>📋 Scenario</summary>
+
+API returns a discriminated union:
+
+```ts
+type Response =
+  | { type: 'user'; name: string }
+  | { type: 'org'; orgName: string; members: number };
+```
+
+A dev accesses `response.name` without checking `type` first — TypeScript errors. They cast with `as User` to shut it up → runtime crash when it's actually an `Org`.
+
+</details>
+
+**Ask:** How do you safely narrow this, and how would you make the API response type-safe end-to-end?
+
+<details>
+<summary>✅ Expected Signals</summary>
+
+- **Discriminated union:** check `response.type` in `if`/`switch` and TS auto-narrows
+- Never `as` cast to suppress — it hides bugs
+- **Exhaustiveness:** `default: never` check in switch (compile error if a new type is added but not handled)
+- **End-to-end safety:** Zod/valibot runtime validation at the API boundary, infer TS type from schema (`z.infer<typeof schema>`)
+- Knows `in` operator narrowing and type predicates (`function isUser(r): r is User`)
+
+</details>
+
+<details>
+<summary>🔗 Follow-up</summary>
+
+- `satisfies` operator (TS 4.9+)
+- Branded types for IDs
+- Template literal types
+- `NoInfer` utility type
+- Zod vs io-ts vs valibot
+
+</details>
+
+---
