@@ -219,3 +219,190 @@ App offloads image processing to 4 web workers sharing a `SharedArrayBuffer` pix
 
 ---
 
+## JS-H6 · Service Worker Cache Strategy Gone Wrong
+
+**Concept:** Service worker caching strategies and versioning
+
+<details>
+<summary>📋 Scenario</summary>
+
+PWA uses "cache-first" strategy. You ship a critical security fix. Users are stuck on the old version for days. Force-refreshing doesn't help because the service worker itself is cached.
+
+</details>
+
+**Ask:** What went wrong, and design a caching strategy that balances offline performance with guaranteed update delivery.
+
+<details>
+<summary>✅ Expected Signals</summary>
+
+**Problem:** "cache-first" for the SW's own assets → browser serves old SW from HTTP cache.
+
+**Solution strategy:**
+
+| Resource | Strategy |
+|----------|----------|
+| App shell | Stale-while-revalidate (serve cached, fetch update in background) |
+| Critical API calls | Network-first |
+| SW script itself | `Cache-Control: max-age=0` |
+| Cache names | Version-stamped, old caches deleted in `activate` |
+
+- `skipWaiting()` + `clients.claim()` for immediate activation
+- UI prompt: "New version available, reload?" via `postMessage` from SW to client
+
+</details>
+
+<details>
+<summary>🔗 Follow-up</summary>
+
+- Workbox strategies and plugins
+- Navigation preload
+- Service worker lifecycle (`install → waiting → activate`)
+- Background sync for offline mutations
+
+</details>
+
+---
+
+## JS-H7 · Custom Async Iterable for Paginated API
+
+**Concept:** Custom iterable/async iterable protocol
+
+<details>
+<summary>📋 Scenario</summary>
+
+Paginated results (cursor-based). Current code: a `while` loop with `await fetch()` deeply nested with error handling, retry logic, and rate-limit backoff. 80 lines and untestable.
+
+</details>
+
+**Ask:** Refactor into an async iterable that works with `for await...of`. How does the protocol work under the hood?
+
+<details>
+<summary>✅ Expected Signals</summary>
+
+```js
+async function* fetchAll(url) {
+  let cursor = null;
+  do {
+    const { items, nextCursor } = await fetchPage(url, cursor);
+    yield* items;
+    cursor = nextCursor;
+  } while (cursor);
+}
+
+for await (const item of fetchAll('/api/data')) { ... }
+```
+
+**Protocol under the hood:**
+1. `for await...of` calls `[Symbol.asyncIterator]()` once
+2. Then `.next()` repeatedly, awaiting each result
+3. Each returns `Promise<{ value, done }>`
+
+- Cleanup via `.return()` for early break (generator's `finally` block runs)
+- Error handling: throw inside generator propagates to consumer's try-catch
+
+</details>
+
+<details>
+<summary>🔗 Follow-up</summary>
+
+- `AsyncGenerator` `.return()` and `.throw()` semantics
+- Backpressure in async iterables (producer faster than consumer)
+- `ReadableStream` as async iterable (web streams API)
+- Generator-based state machines
+
+</details>
+
+---
+
+## JS-H8 · Proxy-Based Reactive State System
+
+**Concept:** Proxy-based reactivity (how Vue 3 / MobX work under the hood)
+
+<details>
+<summary>📋 Scenario</summary>
+
+Team built a lightweight state management lib using `Proxy` for auto-tracking dependencies. Works in dev but in production, computed values sometimes return stale data. Intermittent — only when two computed properties depend on each other through a shared reactive object.
+
+</details>
+
+**Ask:** Explain how Proxy-based reactivity tracks dependencies, and what causes the stale computation bug.
+
+<details>
+<summary>✅ Expected Signals</summary>
+
+**How it works:**
+- Proxy `get` trap records which reactive properties a computed function reads (dependency tracking)
+- Proxy `set` trap triggers re-computation of dependents
+
+**The bug — diamond dependency:**
+```
+    D
+   / \
+  B   C
+   \ /
+    A
+```
+
+When D changes → B recomputes → triggers A → A reads C which hasn't recomputed yet (**stale**)
+
+**Fix:** Topological sort of dependency graph (compute in dependency order), or lazy evaluation (mark dirty, recompute on read). Vue 3: effects are lazy + dirty-flagged, re-evaluated on access, with a scheduler that batches updates.
+
+- `Proxy` only traps own properties — nested objects need recursive proxying
+
+</details>
+
+<details>
+<summary>🔗 Follow-up</summary>
+
+- `Reflect` API in Proxy traps (why `Reflect.get(target, prop, receiver)` preserves `this`)
+- `Proxy.revocable` for cleanup
+- Vue 3's `effectScope()` for cleanup
+- Signals (Solid.js, TC39 proposal)
+
+</details>
+
+---
+
+## JS-H9 · Stack Overflow in Deep Recursion
+
+**Concept:** Tail call optimization and recursion limits
+
+<details>
+<summary>📋 Scenario</summary>
+
+Tree-flattening utility works on small datasets but crashes with "Maximum call stack size exceeded" on a 15,000+ level deep category tree.
+
+</details>
+
+**Ask:** Why doesn't tail call optimization save you here, and what are your options?
+
+<details>
+<summary>✅ Expected Signals</summary>
+
+- TCO is in ES2015 spec but **only Safari implements it** — V8/SpiderMonkey never shipped it
+- Even if TCO existed, most recursive flattens aren't in proper tail position (they do work after the recursive call)
+
+**Options:**
+
+| Approach | Mechanism |
+|----------|-----------|
+| Iterative with explicit stack | `while (stack.length)` — moves call stack to heap |
+| Trampoline pattern | Return a thunk, loop calls it |
+| `Array.flat(Infinity)` | If structure is already nested arrays |
+
+- Knows the difference between *tail position* and "tail recursive" (accumulator pattern)
+
+</details>
+
+<details>
+<summary>🔗 Follow-up</summary>
+
+- Continuation-passing style (CPS)
+- Trampoline libraries
+- V8's `--harmony-tailcalls` (removed) and why the V8 team rejected TCO
+- STC (Syntactic Tail Calls) proposal
+
+</details>
+
+---
+
