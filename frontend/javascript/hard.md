@@ -406,3 +406,204 @@ Tree-flattening utility works on small datasets but crashes with "Maximum call s
 
 ---
 
+## JS-H10 · WeakRef for In-Memory Cache Eviction
+
+**Concept:** WeakRef and FinalizationRegistry for cache invalidation
+
+<details>
+<summary>📋 Scenario</summary>
+
+App caches parsed config objects in a `Map<string, ParsedConfig>`. As users open/close projects, old configs stay forever — slow memory leak. TTL-based eviction is unreliable (some configs used sporadically).
+
+</details>
+
+**Ask:** Design this cache using `WeakRef` and `FinalizationRegistry`. What are the gotchas?
+
+<details>
+<summary>✅ Expected Signals</summary>
+
+```js
+const cache = new Map();
+const registry = new FinalizationRegistry(key => cache.delete(key));
+
+function set(key, value) {
+  cache.set(key, new WeakRef(value));
+  registry.register(value, key);
+}
+
+function get(key) {
+  const ref = cache.get(key);
+  return ref?.deref(); // undefined if GC'd
+}
+```
+
+**Gotchas:**
+1. GC timing is non-deterministic — entry might be collected between creation and first use
+2. `FinalizationRegistry` callback may **never** run (not guaranteed)
+3. Don't hold a strong reference to the value inside the finalizer callback
+4. This is a **best-effort cache**, not a correctness mechanism
+
+</details>
+
+<details>
+<summary>🔗 Follow-up</summary>
+
+- `WeakMap` vs `WeakRef` (WeakMap keys are weakly held, different use case)
+- `FinalizationRegistry` cleanup timing
+- LRU cache as an alternative (bounded, deterministic)
+- When NOT to use WeakRef (don't use for resource cleanup that *must* happen)
+
+</details>
+
+---
+
+## JS-H11 · BigInt Precision in Financial Calculations
+
+**Concept:** BigInt edge cases in financial/monetary code
+
+<details>
+<summary>📋 Scenario</summary>
+
+Fintech app calculates compound interest on large balances. Customer reports $0.01 more interest than expected. Code uses `Number`: `balance * (1 + rate) ** periods`. Switching to `BigInt` naively breaks because `BigInt` doesn't support decimals.
+
+</details>
+
+**Ask:** How do you correctly handle monetary math in JavaScript?
+
+<details>
+<summary>✅ Expected Signals</summary>
+
+**Fixed-point arithmetic:** Store amounts in cents (or basis points) as `BigInt`.
+
+```js
+// $10,000,000.00 → 1000000000n cents
+```
+
+All math in integer cents, convert to dollars only for display.
+
+**Pitfalls:**
+
+| Issue | Detail |
+|-------|--------|
+| Can't mix types | `1n + 1` throws |
+| Division truncates | `7n / 2n === 3n` — implement rounding manually |
+| JSON serialization | `JSON.stringify()` throws on BigInt — need a replacer |
+| No `Math.pow` | Use `**` operator instead |
+| Loose equality | `1n == 1` ✅ but `1n === 1` ❌ |
+
+- Alternative: `decimal.js` or `dinero.js`
+- Knows the IEEE 754 problem: `0.1 + 0.2 !== 0.3`
+
+</details>
+
+<details>
+<summary>🔗 Follow-up</summary>
+
+- TC39 Decimal proposal
+- `Intl.NumberFormat` for display
+- Banker's rounding (round half to even)
+- Fixed-point vs floating-point in financial systems
+
+</details>
+
+---
+
+## JS-H12 · Prototype Pollution Attack
+
+**Concept:** Prototype pollution as a security vulnerability
+
+<details>
+<summary>📋 Scenario</summary>
+
+Express API accepts user JSON and deep-merges it into a config object. A pen-tester submits:
+
+```json
+{ "__proto__": { "isAdmin": true } }
+```
+
+Now `Object.prototype.isAdmin` returns `true` globally → admin access across all requests.
+
+</details>
+
+**Ask:** Explain the attack vector, the blast radius, and how to prevent it. Reference real CVEs.
+
+<details>
+<summary>✅ Expected Signals</summary>
+
+**Attack:** `deepMerge` recursively copies properties. `__proto__` (or `constructor.prototype`) pollutes `Object.prototype` — every object in the process inherits the injected property.
+
+**Blast radius:** Global. Every `obj.isAdmin` check using truthiness is compromised.
+
+**Real CVEs:**
+- lodash `< 4.17.12` (CVE-2019-10744)
+- jQuery `$.extend` deep (CVE-2019-11358)
+- minimist
+
+**Prevention:**
+1. Reject keys `__proto__`, `constructor`, `prototype` in merge functions
+2. `Object.create(null)` for config objects (no prototype)
+3. `Map` instead of plain objects for user-controlled keys
+4. Freeze `Object.prototype` (breaks badly-written libraries)
+5. Schema-validate input before merge
+
+</details>
+
+<details>
+<summary>🔗 Follow-up</summary>
+
+- `Object.create(null)` as safe dictionary
+- `Object.hasOwn()` vs `hasOwnProperty()`
+- Supply-chain attacks via nested dependency pollution
+- `--frozen-intrinsics` proposal
+
+</details>
+
+---
+
+## JS-H13 · Tree-Shaking Failure Shipping Dead Code
+
+**Concept:** Bundle tree-shaking failures and side effects
+
+<details>
+<summary>📋 Scenario</summary>
+
+```js
+import { debounce } from 'big-utils'; // only need this one function
+```
+
+Bundle analysis shows the entire 200KB included. The library has `"sideEffects": false` and uses ESM. Yet tree-shaking doesn't work.
+
+</details>
+
+**Ask:** What are the common reasons tree-shaking fails despite ESM + `sideEffects: false`?
+
+<details>
+<summary>✅ Expected Signals</summary>
+
+**Common causes:**
+1. Barrel file re-exports everything through side-effectful code (decorators, top-level `Object.assign`, polyfill imports)
+2. CommonJS interop — any `require()` in the chain makes the module opaque
+3. Imported function references module-level state/closures pulling in other functions
+4. Bundler can't statically prove a function call is side-effect-free (IIFE wrapper around class definitions)
+
+**Debug:**
+- `webpack-bundle-analyzer`
+- `stats.json` "reasons" array
+- Rollup's `--treeshake.moduleSideEffects` flag
+
+**Fix:** Deep imports (`import debounce from 'big-utils/debounce'`) or switch to a library with individual ESM files.
+
+</details>
+
+<details>
+<summary>🔗 Follow-up</summary>
+
+- `/*#__PURE__*/` annotation for Terser/Webpack
+- `package.json` `exports` field for subpath exports
+- Rollup vs Webpack tree-shaking differences
+- `sideEffects` per-file granularity
+
+</details>
+
+---
+
