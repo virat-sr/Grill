@@ -607,3 +607,103 @@ Bundle analysis shows the entire 200KB included. The library has `"sideEffects":
 
 ---
 
+## JS-H14 · TypeScript Type-Level Programming
+
+**Concept:** Advanced TypeScript — conditional types, mapped types, template literal types
+
+<details>
+<summary>📋 Scenario</summary>
+
+API client is hand-typed: 40 endpoint functions, each duplicating URL path, method, request body type, and response type. When the backend adds a field, someone forgets to update the TS type. Want a single source of truth — a route map type.
+
+</details>
+
+**Ask:** Design the type system. Show how conditional types and mapped types derive fetch functions from a route definition.
+
+<details>
+<summary>✅ Expected Signals</summary>
+
+```ts
+type Routes = {
+  'GET /users': { response: User[] };
+  'POST /users': { body: CreateUser; response: User };
+};
+
+// Extract method from route key
+type Method<T> = T extends `${infer M} ${string}` ? M : never;
+
+// Generate fetcher signatures
+type Fetchers = {
+  [K in keyof Routes]: (
+    body: Routes[K] extends { body: infer B } ? B : void
+  ) => Promise<Routes[K]['response']>;
+};
+```
+
+- Uses `infer`, `extends`, `keyof`, `in`, `Omit`/`Pick` utility types
+- Conditional types for optional body (GET has no body)
+- This is what **tRPC** and **Hono** do — derive client types from server definitions
+
+</details>
+
+<details>
+<summary>🔗 Follow-up</summary>
+
+- `satisfies` operator for type narrowing
+- Branded types for IDs (`UserId` vs `OrderId`)
+- Zod for runtime + compile-time validation
+- Type-level arithmetic (tuple length counting)
+- `NoInfer<T>` utility type
+
+</details>
+
+---
+
+## JS-H15 · Diagnosing Long Tasks and Layout Thrashing
+
+**Concept:** Performance profiling — reflow/repaint, long tasks, LoAF API
+
+<details>
+<summary>📋 Scenario</summary>
+
+Dashboard "Refresh All" button updates 50 chart components. 3-second freeze. Performance tab shows one long task at 2800ms. Profiling: `Layout` taking 70% — forced synchronous layout in a loop.
+
+</details>
+
+**Ask:** What is layout thrashing, how do you identify it in a flame chart, and how do you fix it?
+
+<details>
+<summary>✅ Expected Signals</summary>
+
+**Layout thrashing:** Reading a layout property (e.g., `offsetHeight`, `getBoundingClientRect()`) after writing a style/DOM change forces the browser to recalculate layout synchronously — in a loop, this happens on **every iteration**.
+
+**Flame chart signature:** Interleaved purple (Layout) and green (Script) blocks instead of one batch.
+
+**Fixes:**
+
+| Approach | How |
+|----------|-----|
+| Read-write separation | Batch all reads first, then all writes |
+| `requestAnimationFrame` | Defer DOM writes to next frame |
+| `FastDOM` library | Automated read/write batching |
+| Compositor-only properties | Use `transform`/`opacity` for animations (no layout) |
+| Virtualize | Skip off-screen charts |
+
+**Knows:**
+- Layout (geometry) vs Paint (visual) vs Composite (GPU-only)
+- `PerformanceObserver` with `'long-animation-frame'` (LoAF) for field monitoring
+
+</details>
+
+<details>
+<summary>🔗 Follow-up</summary>
+
+- `content-visibility: auto` for off-screen rendering skip
+- `will-change` and its memory cost
+- `ResizeObserver` vs polling `offsetHeight`
+- Core Web Vitals (INP replacing FID)
+- `scheduler.yield()` for breaking up long tasks
+
+</details>
+
+---
