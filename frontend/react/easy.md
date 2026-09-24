@@ -272,3 +272,159 @@ QA reports a stray "0" on screen when there are no notifications.
 
 ---
 
+## RE-E8 · The Filter That Doesn't Talk to the Table
+
+**Concept:** Lifting state up
+
+<details>
+<summary>📋 Scenario</summary>
+
+`<FilterBar />` and `<ResultsTable />` are siblings. The filter bar manages filter state internally. Product wants the table to filter based on selected filters. A dev suggests using `useContext` to share the state.
+
+</details>
+
+**Ask:** Is Context the right solution here? What would you do instead?
+
+<details>
+<summary>✅ Expected Signals</summary>
+
+- Context is **overkill** for one level of prop passing
+- **Lift the filter state** to the shared parent component
+- Parent owns state, passes `filters` to `<ResultsTable>` and `setFilters` to `<FilterBar>`
+- Context is for deeply nested or widely-used state (theme, auth, locale), not sibling communication one hop away
+
+</details>
+
+<details>
+<summary>🔗 Follow-up</summary>
+
+- When Context IS appropriate
+- Component composition pattern (children prop)
+- State management library decision tree
+- Inverse data flow
+
+</details>
+
+---
+
+## RE-E9 · The Prop Mutation Bug
+
+**Concept:** Props vs state — props are read-only
+
+<details>
+<summary>📋 Scenario</summary>
+
+A child component receives a `config` object as a prop and directly mutates it:
+
+```js
+props.config.theme = "dark";
+```
+
+It "works" initially, but other components show stale data, and React DevTools shows no re-render.
+
+</details>
+
+**Ask:** Why doesn't this trigger a re-render, and how should the child change the theme?
+
+<details>
+<summary>✅ Expected Signals</summary>
+
+- React detects changes by **reference comparison** — mutating a prop doesn't change its reference
+- Props are conceptually read-only
+- Child should call a callback prop:
+  ```js
+  onConfigChange({ ...config, theme: "dark" })
+  ```
+- Parent updates state immutably → new reference → re-render
+
+</details>
+
+<details>
+<summary>🔗 Follow-up</summary>
+
+- Immutability in React state updates
+- `Object.freeze` for catching mutations in dev
+- Structural sharing (Immer)
+- Why React doesn't deep-compare props
+
+</details>
+
+---
+
+## RE-E10 · The Extra `<div>` Breaking the Layout
+
+**Concept:** `React.Fragment` usage
+
+<details>
+<summary>📋 Scenario</summary>
+
+A table component renders rows via a child component. The child wraps `<td>` elements in a `<div>` → invalid HTML (`<div>` inside `<tr>`). The browser's error recovery breaks the table layout.
+
+</details>
+
+**Ask:** How do you return multiple `<td>` elements from the child without a wrapper DOM node?
+
+<details>
+<summary>✅ Expected Signals</summary>
+
+- `<React.Fragment>` or `<>...</>` to group elements without adding a DOM node
+- `<Fragment key={id}>` is needed when mapping in a list (shorthand `<>` doesn't accept `key`)
+- Same solution as two-siblings-at-root but with a concrete HTML validity consequence
+
+</details>
+
+<details>
+<summary>🔗 Follow-up</summary>
+
+- Fragment with key prop in `.map()`
+- Why React needed Fragments (single return value constraint)
+- How Fragments appear in React DevTools
+
+</details>
+
+---
+
+## RE-E11 · The onClick That Fires on Mount
+
+**Concept:** Event handling — passing functions vs calling them
+
+<details>
+<summary>📋 Scenario</summary>
+
+```jsx
+<button onClick={handleDelete(item.id)}>Delete</button>
+```
+
+Every item gets deleted on page load because the handler fires immediately on render.
+
+</details>
+
+**Ask:** What's wrong, and what are two ways to fix it?
+
+<details>
+<summary>✅ Expected Signals</summary>
+
+- `handleDelete(item.id)` is a function **CALL**, not a reference — executes during render
+
+**Fixes:**
+```jsx
+onClick={() => handleDelete(item.id)}     // Arrow wrapper
+onClick={handleDelete.bind(null, item.id)} // Partial application
+```
+
+- The arrow-function-in-JSX "performance concern" is negligible in practice
+
+</details>
+
+<details>
+<summary>🔗 Follow-up</summary>
+
+- Synthetic events and event pooling (pre-React 17)
+- `event.persist()` legacy
+- Event delegation in React (events on root, not on the element)
+- `useCallback` for event handlers passed to memoized children
+
+</details>
+
+---
+
