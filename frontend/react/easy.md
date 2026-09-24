@@ -193,3 +193,82 @@ Product wants a "Clear" button. Dev adds `setQuery("")` to the button handler �
 
 ---
 
+## RE-E6 · The Chat That Shuffles Messages
+
+**Concept:** `key` prop in lists
+
+<details>
+<summary>📋 Scenario</summary>
+
+Chat app renders messages with `key={index}`. When older messages are loaded and prepended, all messages flicker, re-render, scroll position jumps, and input fields inside messages lose state.
+
+</details>
+
+**Ask:** Why does `key={index}` cause these issues, and what should the key be?
+
+<details>
+<summary>✅ Expected Signals</summary>
+
+- When items prepend, every index shifts → React thinks every element is new, unmounts and remounts all
+- Use **stable unique IDs** (`message.id`)
+- Key must be: stable across re-renders, unique among siblings
+- Must NOT be generated during render (e.g., `key={Math.random()}` is **worse** than `key={index}`)
+
+</details>
+
+<details>
+<summary>🔗 Follow-up</summary>
+
+- Key prop for forcing remounts (`<Component key={userId} />`)
+- Virtualized list key behavior
+- React reconciliation's O(n) diffing heuristic
+
+</details>
+
+---
+
+## RE-E7 · The Phantom Zero
+
+**Concept:** Conditional rendering pitfalls — the `0` renders bug
+
+<details>
+<summary>📋 Scenario</summary>
+
+```jsx
+{notifications.length && <NotificationBadge count={notifications.length} />}
+```
+
+QA reports a stray "0" on screen when there are no notifications.
+
+</details>
+
+**Ask:** Why does `0` render, and give two ways to fix it.
+
+<details>
+<summary>✅ Expected Signals</summary>
+
+- `0` is falsy in JS but it's a **valid React renderable** (a number)
+- `&&` short-circuits to `0`, which React renders as text
+
+**Fixes:**
+```jsx
+{notifications.length > 0 && <Badge />}
+{notifications.length ? <Badge /> : null}
+```
+
+- Same trap with empty string `""`
+- `false`, `null`, `undefined` don't render, but `0` and `""` do
+
+</details>
+
+<details>
+<summary>🔗 Follow-up</summary>
+
+- Nullish vs falsy rendering in React
+- `Boolean(value) && ...` pattern
+- TypeScript strict null checks catching these
+
+</details>
+
+---
+
