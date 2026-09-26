@@ -428,3 +428,161 @@ onClick={handleDelete.bind(null, item.id)} // Partial application
 
 ---
 
+## RE-E12 · The Video Player That Won't Pause
+
+**Concept:** `useRef` for DOM access
+
+<details>
+<summary>📋 Scenario</summary>
+
+A dev needs to call `.pause()` on a `<video>`. They try storing the element in state:
+
+```js
+const [videoEl, setVideoEl] = useState(null);
+// ref={setVideoEl}
+```
+
+It works but the component re-renders every time the ref is set.
+
+</details>
+
+**Ask:** What's the right way to hold a DOM reference without causing re-renders?
+
+<details>
+<summary>✅ Expected Signals</summary>
+
+```js
+const videoRef = useRef(null);
+// <video ref={videoRef} />
+// videoRef.current.pause()
+```
+
+- `useRef` doesn't trigger re-renders when `.current` changes — it's a **mutable box**
+- `useState` as a ref callback works but causes an unnecessary render cycle
+
+</details>
+
+<details>
+<summary>🔗 Follow-up</summary>
+
+- `useRef` for persisting values across renders (not just DOM)
+- Callback refs for dynamic ref attachment
+- `useImperativeHandle` for exposing methods to parent
+- `forwardRef`
+
+</details>
+
+---
+
+## RE-E13 · The Layout Component That's Too Rigid
+
+**Concept:** `children` prop and composition
+
+<details>
+<summary>📋 Scenario</summary>
+
+A `<DashboardLayout>` hardcodes its sidebar and header. Every new page requires editing the layout component. The file has grown to 500 lines with conditionals for each page.
+
+</details>
+
+**Ask:** How do you refactor so each page controls its own content without touching the layout?
+
+<details>
+<summary>✅ Expected Signals</summary>
+
+- Use `children` prop — layout renders `{children}` in its main area
+- Each page: `<DashboardLayout><MyPageContent /></DashboardLayout>`
+- For named slots (sidebar, header), use multiple props:
+  ```jsx
+  <DashboardLayout sidebar={<MySidebar />} header={<MyHeader />}>
+    {children}
+  </DashboardLayout>
+  ```
+- Composition over configuration
+
+</details>
+
+<details>
+<summary>🔗 Follow-up</summary>
+
+- Compound components pattern
+- Render props (and when hooks replaced them)
+- `React.cloneElement` for injecting props into children
+- Layout patterns in Next.js App Router
+
+</details>
+
+---
+
+## RE-E14 · The Error That Nukes the Whole App
+
+**Concept:** Basic error boundaries
+
+<details>
+<summary>📋 Scenario</summary>
+
+User uploads a malformed CSV. The parser component throws during render. The entire app goes white — no header, no navigation. Users must refresh.
+
+</details>
+
+**Ask:** How do you prevent one component's error from crashing the entire app?
+
+<details>
+<summary>✅ Expected Signals</summary>
+
+- Wrap risky components in an `ErrorBoundary` with `componentDidCatch` / `getDerivedStateFromError` → shows fallback UI
+- Place boundaries **strategically** — around individual panels, not just at the app root
+- Error boundaries **DON'T** catch:
+  - Event handler errors
+  - Async errors
+  - SSR errors
+  - Those need `try-catch`
+
+</details>
+
+<details>
+<summary>🔗 Follow-up</summary>
+
+- `react-error-boundary` library (declarative API, `resetKeys`)
+- Error boundary + Suspense colocation
+- Error reporting to Sentry
+- Recovery via key prop remount
+
+</details>
+
+---
+
+## RE-E15 · The API Call That Runs Twice
+
+**Concept:** React Strict Mode behavior
+
+<details>
+<summary>📋 Scenario</summary>
+
+A dev sees `useEffect` making two API calls on mount in development. They add a guard variable — doesn't help. They suspect a bug and want to remove `<React.StrictMode>`.
+
+</details>
+
+**Ask:** Why does the effect run twice, and should they remove StrictMode?
+
+<details>
+<summary>✅ Expected Signals</summary>
+
+- StrictMode intentionally **double-invokes effects in development** to surface missing cleanup functions
+- Does **NOT** happen in production
+- Correct fix: add proper cleanup (return a cleanup function in `useEffect`), not remove StrictMode
+- If the effect is idempotent and has proper cleanup, the double-mount is harmless
+- Catches bugs like: missing AbortController, event listener leaks, unclosed subscriptions
+
+</details>
+
+<details>
+<summary>🔗 Follow-up</summary>
+
+- Why React 18 added strict effect behavior (preparation for reusable state/offscreen)
+- Cleanup patterns for timers/subscriptions/fetches
+- How to verify effects are resilient to remounting
+
+</details>
+
+---
