@@ -408,3 +408,83 @@ Team put everything into Redux: form inputs, modal open/close, tooltip visibilit
 
 ---
 
+## RE-M12 · 10K-Row Table Freezes the Browser
+
+**Concept:** Virtualized lists for large data
+
+<details>
+<summary>📋 Scenario</summary>
+
+AI analytics page renders 10,000 inference logs. Each row: timestamp, model, latency, token count, JSON preview. Initial render: 4s, scrolling: 8fps. Product refuses pagination — "scroll through everything."
+
+</details>
+
+**Ask:** How do you make this performant while keeping the scroll-through-everything UX?
+
+<details>
+<summary>✅ Expected Signals</summary>
+
+- **Windowed/virtualized rendering:** `@tanstack/react-virtual` or `react-window`
+- Only DOM nodes for visible rows + small buffer (~30-50, not 10K)
+- Fixed row height simplifies measurement; variable heights need measured + cached heights
+- JSON preview: render on viewport entry (`IntersectionObserver`), not on mount
+- **Key insight:** `React.memo` on rows is not enough — 10K DOM nodes is the problem, not 10K re-renders
+
+</details>
+
+<details>
+<summary>🔗 Follow-up</summary>
+
+- Variable-height virtualization complexity
+- `content-visibility: auto` as a CSS-only partial fix
+- Web Workers for heavy JSON formatting
+- Cursor-based pagination as a backend complement
+
+</details>
+
+---
+
+## RE-M13 · Like Button Feels Laggy
+
+**Concept:** Optimistic UI updates
+
+<details>
+<summary>📋 Scenario</summary>
+
+Social feed "like" button: click → API call → wait 300ms → update UI. Feels sluggish compared to Instagram/Twitter. Sometimes API fails and user doesn't know their like wasn't saved.
+
+</details>
+
+**Ask:** Implement optimistic updates with proper rollback.
+
+<details>
+<summary>✅ Expected Signals</summary>
+
+1. Update UI **immediately** on click (increment count, fill heart)
+2. Fire API call in background
+3. On success: no-op (UI already correct)
+4. On failure: **rollback** to previous state + toast "Couldn't save your like"
+5. Prevent double-clicks with a local `isPending` flag
+
+**With React Query:**
+```js
+useMutation({
+  onMutate: optimisticUpdate,  // save context, update cache
+  onError: rollback,           // restore from context
+  onSettled: invalidate        // sync with server
+})
+```
+
+</details>
+
+<details>
+<summary>🔗 Follow-up</summary>
+
+- React 19 `useOptimistic` hook
+- Optimistic updates for lists (add/remove/reorder)
+- Conflict resolution when two users act on the same entity
+
+</details>
+
+---
+
