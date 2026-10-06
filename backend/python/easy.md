@@ -172,3 +172,143 @@ The nested dict was shared — `.copy()` only copies the top level.
 
 ---
 
+## PY-E5 · The Wrapper That Lost Its Arguments
+
+**Concept:** `*args` and `**kwargs`
+
+<details>
+<summary>📋 Scenario</summary>
+
+```python
+def log_call(func):
+    def wrapper(x, y):  # Only accepts two positional args!
+        log(func.__name__)
+        return func(x, y)
+    return wrapper
+```
+
+Works for `add(x, y)` but breaks on `create_user(name, email, role="admin")`.
+
+</details>
+
+**Ask:** Rewrite the wrapper to handle any function signature. What else is missing?
+
+<details>
+<summary>✅ Expected Signals</summary>
+
+```python
+import functools
+
+def log_call(func):
+    @functools.wraps(func)
+    def wrapper(*args, **kwargs):
+        log(func.__name__)
+        return func(*args, **kwargs)
+    return wrapper
+```
+
+- `*args, **kwargs` captures any signature
+- `@functools.wraps(func)` preserves `__name__`, `__doc__`, `__module__`
+- Without `wraps`, introspection tools see "wrapper" instead of the real function name
+
+</details>
+
+<details>
+<summary>🔗 Follow-up</summary>
+
+- Unpacking in function calls vs definitions
+- Keyword-only args (`*` separator)
+- Positional-only args (`/`)
+- `inspect.signature()` for introspection
+
+</details>
+
+---
+
+## PY-E6 · The Timer That Couldn't Be Stacked
+
+**Concept:** Decorators basics
+
+<details>
+<summary>📋 Scenario</summary>
+
+A `@timer` decorator prints execution time. When stacked with `@retry`, the function name shows as "wrapper" in logs and `help(func)` shows the wrong docstring. Also, decorator order changes behavior:
+
+```python
+@timer
+@retry
+def f(): ...  # f = timer(retry(f)) → timer measures total including retries
+
+@retry
+@timer
+def f(): ...  # f = retry(timer(f)) → timer measures each individual attempt
+```
+
+</details>
+
+**Ask:** Fix the naming issue and explain how stacking order affects behavior.
+
+<details>
+<summary>✅ Expected Signals</summary>
+
+- `@functools.wraps(func)` in each decorator preserves metadata
+- Stacking: **bottom-up application, top-down execution**
+- `@timer @retry def f()` = `timer(retry(f))` → timer includes retry time
+- `@retry @timer def f()` = `retry(timer(f))` → timer measures single attempts
+
+</details>
+
+<details>
+<summary>🔗 Follow-up</summary>
+
+- Decorators with arguments (`@retry(max=3)` — needs a decorator factory)
+- Class-based decorators
+- `decorator` library for signature preservation
+- `wrapt` for robust decorators
+
+</details>
+
+---
+
+## PY-E7 · The File Handle That Leaked on Exception
+
+**Concept:** Context managers (`with` statement)
+
+<details>
+<summary>📋 Scenario</summary>
+
+```python
+f = open("data.csv")
+data = f.read()   # 💥 Raises on corrupt file
+f.close()          # Never runs!
+```
+
+After weeks → `OSError: [Errno 24] Too many open files`
+
+</details>
+
+**Ask:** How does `with` fix this? How would you write your own context manager?
+
+<details>
+<summary>✅ Expected Signals</summary>
+
+- `with open(...) as f:` guarantees `f.close()` runs even on exception
+- Internally calls `__exit__` in a `finally` block
+- **Custom context manager (two ways):**
+  1. Class with `__enter__` / `__exit__`
+  2. `@contextlib.contextmanager` with a `yield`
+- `__exit__` receives exception info and can suppress exceptions by returning `True`
+
+</details>
+
+<details>
+<summary>🔗 Follow-up</summary>
+
+- `contextlib.suppress()`
+- `contextlib.ExitStack` for dynamic number of context managers
+- Async context managers (`async with`), `__aenter__`/`__aexit__`
+
+</details>
+
+---
+
