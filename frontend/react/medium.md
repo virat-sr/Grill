@@ -488,3 +488,90 @@ useMutation({
 
 ---
 
+## RE-M14 · Tooltip Renders Behind a Modal
+
+**Concept:** Portal usage for modals and tooltips
+
+<details>
+<summary>📋 Scenario</summary>
+
+Settings modal has form fields. Hovering an info icon shows a tooltip, but it renders inside the modal's DOM tree. The modal has `overflow: hidden` and a `z-index` context → tooltip is clipped/hidden.
+
+</details>
+
+**Ask:** How do you fix this, and what are the gotchas?
+
+<details>
+<summary>✅ Expected Signals</summary>
+
+```jsx
+createPortal(tooltipJSX, document.body)
+```
+
+Renders outside the modal's DOM hierarchy, escaping `overflow: hidden` and stacking contexts.
+
+**Gotchas:**
+1. **Event bubbling** still follows the React tree, not the DOM tree — click on portal bubbles to React parent, not `document.body`
+2. **Focus management** — portaled content needs explicit focus trapping for accessibility
+3. **Positioning** — must calculate coordinates relative to viewport since DOM parent is now `body`
+
+</details>
+
+<details>
+<summary>🔗 Follow-up</summary>
+
+- Floating UI / Popper.js for robust positioning
+- Focus trapping in portaled modals (a11y)
+- Multiple portal layers and z-index management
+
+</details>
+
+---
+
+## RE-M15 · Search Blocks the UI While Filtering
+
+**Concept:** useTransition and useDeferredValue for concurrent features
+
+<details>
+<summary>📋 Scenario</summary>
+
+Document search filters 5,000 items client-side as the user types. Each keystroke triggers `setState(filtered)` → entire result list re-renders. Typing feels janky — characters appear 200ms late.
+
+</details>
+
+**Ask:** How do you keep the input responsive while still showing filtered results?
+
+<details>
+<summary>✅ Expected Signals</summary>
+
+**`useTransition`:**
+```jsx
+const [isPending, startTransition] = useTransition();
+
+startTransition(() => setFilteredItems(...));
+// Input stays responsive, list renders at lower priority
+```
+
+**Or `useDeferredValue`:**
+```jsx
+const deferredQuery = useDeferredValue(searchTerm);
+// Deferred value lags behind input → list re-renders with stale-but-recent term
+```
+
+- Show "updating..." indicator via `isPending`
+- This is React's built-in answer to "debounce the render" without actual debouncing
+- Transitions are **interruptible** — new keystrokes cancel stale renders
+
+</details>
+
+<details>
+<summary>🔗 Follow-up</summary>
+
+- How `useTransition` differs from `setTimeout`/debounce (interruptible vs delayed)
+- Suspense integration with transitions
+- Concurrent rendering under the hood (time slicing)
+
+</details>
+
+---
+
