@@ -575,3 +575,76 @@ const deferredQuery = useDeferredValue(searchTerm);
 
 ---
 
+## RE-M16 · AG Grid Renders 50K Rows But Scrolling Stutters
+
+**Concept:** AG Grid row virtualization and cell rendering performance
+
+<details>
+<summary>📋 Scenario</summary>
+
+A reporting dashboard uses AG Grid to display 50K financial transactions. Initial load is fast (virtual rows), but scrolling stutters at 15fps. Profiling shows custom cell renderers re-create React components on every scroll, and each row has a "Status" column with a styled badge component.
+
+</details>
+
+**Ask:** Why does scrolling stutter despite AG Grid's built-in virtualization, and how do you fix it?
+
+<details>
+<summary>✅ Expected Signals</summary>
+
+- AG Grid virtualizes rows but custom `cellRendererFramework` (React component) has mount/unmount overhead on every scroll
+- **Fix:** use `cellRenderer` (plain function returning HTML string) for simple cells like status badges — 10x faster than React components
+- For complex cells: use `cellRendererSelector` to pick the lightweight renderer for simple data, React for interactive cells
+- Enable `suppressCellFocus` and `suppressRowHoverHighlight` to reduce DOM updates
+- `getRowId` callback for stable row identity — prevents unnecessary re-renders on data updates
+- `deltaRowDataMode` / `applyTransaction` for incremental updates instead of full `rowData` replacement
+
+</details>
+
+<details>
+<summary>🔗 Follow-up</summary>
+
+- AG Grid `immutableData` vs `applyTransaction` for React state management
+- `valueGetter` vs `field` for computed columns
+- Server-Side Row Model for truly large datasets
+- Clipboard and export performance with 100K+ rows
+
+</details>
+
+---
+
+## RE-M17 · AG Grid Column Filters Don't Survive Page Refresh
+
+**Concept:** AG Grid state persistence (filters, sorting, column order)
+
+<details>
+<summary>📋 Scenario</summary>
+
+Users spend time configuring grid columns — reordering, resizing, applying filters, setting sorts. On page refresh or navigation, everything resets. Product wants "remember my grid setup."
+
+</details>
+
+**Ask:** How do you persist and restore AG Grid state?
+
+<details>
+<summary>✅ Expected Signals</summary>
+
+- Use `gridApi.getFilterModel()`, `gridApi.getColumnState()`, `gridApi.getSortModel()` to capture state
+- Store in `localStorage` (or backend for cross-device)
+- Restore on `onGridReady`: `gridApi.applyColumnState({ state: saved })`, `gridApi.setFilterModel(saved)`
+- Listen to `onFilterChanged`, `onSortChanged`, `onColumnMoved` events to auto-save
+- **Gotcha:** column state includes `colId` — if column definitions change between deploys, stale state can break the grid. Add a version key and clear on mismatch.
+
+</details>
+
+<details>
+<summary>🔗 Follow-up</summary>
+
+- AG Grid Enterprise `stateUpdated` event for unified state
+- Server-side state storage for multi-device consistency
+- Resetting to default state (clear saved + re-apply defaults)
+- State migration when column definitions evolve
+
+</details>
+
+---
+
