@@ -312,3 +312,146 @@ After weeks → `OSError: [Errno 24] Too many open files`
 
 ---
 
+## PY-E8 · The Exception That Hid the Real Error
+
+**Concept:** Exception handling — try/except/else/finally
+
+<details>
+<summary>📋 Scenario</summary>
+
+```python
+try:
+    data = fetch()
+    result = process(data)   # 💥 TypeError here
+    save(result)
+except Exception:
+    log("fetch failed")       # Blames the wrong function!
+```
+
+Team spends 2 days debugging the wrong service.
+
+</details>
+
+**Ask:** What's wrong with this pattern? Restructure it properly.
+
+<details>
+<summary>✅ Expected Signals</summary>
+
+```python
+try:
+    data = fetch()
+except ConnectionError:
+    log("fetch failed")
+else:
+    result = process(data)
+    save(result)
+```
+
+- Bare `except Exception` catches everything → masks real error source
+- Narrow the except to **specific** exceptions
+- Use `else` for code that should only run if `try` succeeded
+- `finally` for cleanup regardless
+- `except Exception` still misses `KeyboardInterrupt` and `SystemExit` (inherit from `BaseException`)
+
+</details>
+
+<details>
+<summary>🔗 Follow-up</summary>
+
+- Exception chaining (`raise X from Y`)
+- `except*` for exception groups (Python 3.11+)
+- Custom exception hierarchies
+- Logging with `exc_info=True` for stack traces
+
+</details>
+
+---
+
+## PY-E9 · The Log Line That Leaked PII
+
+**Concept:** f-strings vs `.format()` vs `%`
+
+<details>
+<summary>📋 Scenario</summary>
+
+```python
+logger.info(f"User {user} logged in")
+```
+
+`user` is an ORM object. `__str__()` dumps full object including email and phone into the log. Compliance flags PII leak.
+
+</details>
+
+**Ask:** Beyond fixing the log line, compare f-strings, `.format()`, and `%` formatting.
+
+<details>
+<summary>✅ Expected Signals</summary>
+
+| Method | Evaluation | Best for |
+|--------|-----------|----------|
+| f-string | **Eager** (at call site) | Readability, runtime formatting |
+| `%` format | **Lazy** (deferred if log level filters) | Logging |
+| `.format()` | Eager | Reusable templates |
+
+- f-strings stringify even if log level is too high to emit → wasted work
+- `logging.info("User %s logged in", user.id)` defers formatting
+- **Fix:** log only `user.id`, or define `__repr__` to exclude PII
+
+</details>
+
+<details>
+<summary>🔗 Follow-up</summary>
+
+- `__repr__` vs `__str__` conventions
+- f-string debug format `f"{x=}"`
+- `logging.Formatter` custom fields
+- Structured logging (JSON logs with explicit fields)
+
+</details>
+
+---
+
+## PY-E10 · The Singleton That Wasn't
+
+**Concept:** `__init__` vs `__new__`
+
+<details>
+<summary>📋 Scenario</summary>
+
+```python
+class DB:
+    def __init__(self):
+        self.conn = create_connection()  # Runs every time!
+```
+
+Dev caches the instance in a class variable but `create_connection()` runs on every `DB()` call — because `__init__` always runs after `__new__`.
+
+</details>
+
+**Ask:** Explain the difference between `__new__` and `__init__`. Where should the singleton logic go?
+
+<details>
+<summary>✅ Expected Signals</summary>
+
+| Method | Purpose | Runs |
+|--------|---------|------|
+| `__new__` | Creates the instance (allocates memory) | First |
+| `__init__` | Initializes it (sets attributes) | Always after `__new__` |
+
+- For singleton: override `__new__` to return existing instance, skip `__init__` re-runs by checking if already initialized
+- **Simpler:** use a module-level instance (Python modules are singletons naturally)
+
+</details>
+
+<details>
+<summary>🔗 Follow-up</summary>
+
+- Metaclass `__call__` for singletons
+- `__init_subclass__` for hook-on-inherit
+- `__new__` in immutable types (why `int`/`str` subclasses need it)
+- The borg pattern
+
+</details>
+
+---
+
