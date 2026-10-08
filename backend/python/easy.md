@@ -455,3 +455,222 @@ Dev caches the instance in a class variable but `create_connection()` runs on ev
 
 ---
 
+## PY-E11 · The CPU-Bound Task That Didn't Parallelize
+
+**Concept:** GIL and threading basics
+
+<details>
+<summary>📋 Scenario</summary>
+
+Dev uses `threading` to parallelize image resizing across 8 cores. CPU usage stays at ~12% (one core). `ProcessPoolExecutor` fixes it.
+
+> "What's the point of Python threads then?"
+
+</details>
+
+**Ask:** Explain the GIL. When are threads still useful?
+
+<details>
+<summary>✅ Expected Signals</summary>
+
+| Work type | `threading` | `multiprocessing` |
+|-----------|-------------|-------------------|
+| **CPU-bound** | ❌ GIL blocks parallelism | ✅ Separate GILs per process |
+| **I/O-bound** | ✅ GIL released during I/O waits | Overkill |
+
+- GIL (Global Interpreter Lock) allows only one thread to execute Python bytecode at a time
+- Threads ARE useful for I/O-bound work (network, file reads)
+
+</details>
+
+<details>
+<summary>🔗 Follow-up</summary>
+
+- `asyncio` vs threading for I/O
+- `multiprocessing` serialization overhead (pickle)
+- Free-threaded Python (PEP 703, Python 3.13+)
+- C extensions releasing the GIL
+
+</details>
+
+---
+
+## PY-E12 · The Method That Couldn't Access the Instance
+
+**Concept:** `@staticmethod` vs `@classmethod`
+
+<details>
+<summary>📋 Scenario</summary>
+
+A `@staticmethod` date parser can't access `cls.DATE_FORMAT` for subclass-specific formats. Dev switches to `@classmethod`.
+
+</details>
+
+**Ask:** When do you use `@staticmethod`, `@classmethod`, and plain instance methods?
+
+<details>
+<summary>✅ Expected Signals</summary>
+
+| Type | Receives | Use for |
+|------|----------|---------|
+| Instance method | `self` | Accessing instance state |
+| `@classmethod` | `cls` | Factory methods, class-level config, works with inheritance |
+| `@staticmethod` | Neither | Namespaced utility (could be a module-level function) |
+
+- Use `classmethod` for alternative constructors (`from_json`, `from_dict`)
+
+</details>
+
+<details>
+<summary>🔗 Follow-up</summary>
+
+- `@classmethod` as alternative constructors
+- `__init_subclass__`
+- Method resolution order (MRO) with `super()`
+
+</details>
+
+---
+
+## PY-E13 · The Merge That Overwrote Silently
+
+**Concept:** Dictionary merge and unpacking
+
+<details>
+<summary>📋 Scenario</summary>
+
+```python
+merged = {**defaults, **overrides}  # Both have "timeout" — override wins silently
+```
+
+Later they need to detect conflicts instead of silently overwriting.
+
+</details>
+
+**Ask:** How does `{**a, **b}` resolve conflicts? Name all the ways to merge dicts in Python 3.9+.
+
+<details>
+<summary>✅ Expected Signals</summary>
+
+| Method | Behavior | Mutates? |
+|--------|----------|----------|
+| `{**a, **b}` | Last wins, no warning | No |
+| `a \| b` (3.9+) | Same, returns new dict | No |
+| `a \|= b` | In-place merge | Yes |
+| `a.update(b)` | In-place, last wins | Yes |
+
+- For conflict detection: `set(a) & set(b)` to find overlapping keys first
+- `ChainMap` for layered lookup without actual merging
+
+</details>
+
+<details>
+<summary>🔗 Follow-up</summary>
+
+- `collections.ChainMap` for config layering
+- `defaultdict` and `Counter` as specialized dicts
+- Dict ordering guarantees (insertion order since Python 3.7)
+- `TypedDict` in TypeScript-style typing
+
+</details>
+
+---
+
+## PY-E14 · The Index Tracking That Was Reinvented
+
+**Concept:** `enumerate`, `zip`, and `itertools` basics
+
+<details>
+<summary>📋 Scenario</summary>
+
+Code review finds unpythonic patterns:
+
+```python
+# Bad: manual index tracking
+i = 0
+for item in items:
+    process(i, item)
+    i += 1
+
+# Bad: index-based parallel iteration
+for i in range(len(list_a)):
+    result.append((list_a[i], list_b[i]))
+```
+
+</details>
+
+**Ask:** Refactor both. What happens when lists in `zip` have different lengths?
+
+<details>
+<summary>✅ Expected Signals</summary>
+
+```python
+for i, item in enumerate(items):         # Fix #1
+    process(i, item)
+
+result = list(zip(list_a, list_b))       # Fix #2
+```
+
+- `zip` stops at the shortest — use `itertools.zip_longest(fill_value=None)` for all
+- `enumerate` takes an optional `start` parameter
+- Both are lazy (return iterators)
+
+</details>
+
+<details>
+<summary>🔗 Follow-up</summary>
+
+- `itertools.chain` for flattening
+- `itertools.groupby` (requires sorted input!)
+- `itertools.product` for cartesian products
+- Starred unpacking in zip (`zip(*matrix)` for transpose)
+
+</details>
+
+---
+
+## PY-E15 · The Optional That Wasn't Optional
+
+**Concept:** Type hints — `Optional` vs `Union`
+
+<details>
+<summary>📋 Scenario</summary>
+
+```python
+def find_user(user_id: int) -> Optional[User]: ...
+
+user = find_user(42)
+print(user.name)  # mypy: Item "None" of "Optional[User]" has no attribute "name"
+```
+
+Junior asks: "But I know the user exists!"
+
+</details>
+
+**Ask:** What does `Optional[X]` actually mean? How should the caller handle it?
+
+<details>
+<summary>✅ Expected Signals</summary>
+
+- `Optional[User]` = `Union[User, None]` — the return could be `None`
+- Caller must narrow:
+  ```python
+  if user is not None:
+      print(user.name)
+  ```
+- Modern Python 3.10+: `User | None` syntax
+- `Optional` does **NOT** mean "the argument is optional" — that's a default value concern
+
+</details>
+
+<details>
+<summary>🔗 Follow-up</summary>
+
+- `TypeGuard` for custom narrowing
+- `@overload` for different return types based on input
+- `NoReturn` for functions that always raise
+- PEP 604 union syntax `X | Y`
+
+</details>
+
+---
