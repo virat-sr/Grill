@@ -648,3 +648,157 @@ Users spend time configuring grid columns — reordering, resizing, applying fil
 
 ---
 
+## RE-M18 · AG Grid Server-Side Data Loads All at Once
+
+**Concept:** AG Grid Server-Side Row Model with pagination
+
+<details>
+<summary>📋 Scenario</summary>
+
+AG Grid configured with Client-Side Row Model loads all 500K records from the API into the browser. Initial load takes 12 seconds and consumes 2GB of memory. Product wants infinite scroll with server-side filtering and sorting.
+
+</details>
+
+**Ask:** How do you switch to server-side data loading with AG Grid?
+
+<details>
+<summary>✅ Expected Signals</summary>
+
+- Switch to **Server-Side Row Model** (`rowModelType: 'serverSide'`)
+- Implement `IServerSideDatasource` with `getRows(params)` — receives `startRow`, `endRow`, `sortModel`, `filterModel`
+- Translate AG Grid's filter/sort models to API query params (e.g., `?sort=date:desc&filter[status]=active`)
+- Call `params.success({ rowData, rowCount })` for block loading
+- Enable `cacheBlockSize` (e.g., 100 rows per block) and `maxBlocksInCache` to limit memory
+- **Gotcha:** custom filters must serialize to something the backend understands — AG Grid's filter model is rich (contains, equals, inRange, etc.)
+
+</details>
+
+<details>
+<summary>🔗 Follow-up</summary>
+
+- Infinite Row Model vs Server-Side Row Model
+- Group rows with server-side aggregation
+- Cache invalidation on data mutation
+- Loading overlays and skeleton rows during fetches
+
+</details>
+
+---
+
+## RE-M19 · AG Grid Inline Editing Loses Data on Validation Failure
+
+**Concept:** AG Grid cell editing with validation and undo
+
+<details>
+<summary>📋 Scenario</summary>
+
+AG Grid with inline editing. User edits a price cell to `-50`, which is invalid. The `valueSetter` rejects it, but the cell reverts to the old value with no feedback. Users don't know why their edit didn't stick. Additionally, there's no undo for valid edits.
+
+</details>
+
+**Ask:** How do you add validation feedback and undo support to AG Grid editing?
+
+<details>
+<summary>✅ Expected Signals</summary>
+
+- **Validation feedback:** use `valueSetter` to validate, return `false` to reject. Add `cellClassRules` to apply an error CSS class (red border). Show a tooltip with the validation message via `tooltipValueGetter`.
+- Or: use `cellEditor` custom component with inline error display
+- **Undo:** AG Grid has built-in undo/redo — enable with `undoRedoCellEditing: true`, `undoRedoCellEditingLimit: 20`. Ctrl+Z works automatically.
+- For server sync: `onCellValueChanged` event fires after edit → debounce API calls, batch updates
+- **Gotcha:** `undoRedoCellEditing` only works with Client-Side Row Model
+
+</details>
+
+<details>
+<summary>🔗 Follow-up</summary>
+
+- Full-row editing mode vs single-cell
+- `stopEditing()` and `startEditing()` programmatic control
+- Optimistic updates with rollback on API failure
+- AG Grid `pinnedTopRowData` for "new row" entry pattern
+
+</details>
+
+---
+
+## RE-M20 · AG Grid Re-Renders the Entire Grid on State Change
+
+**Concept:** AG Grid React integration — avoiding unnecessary re-renders
+
+<details>
+<summary>📋 Scenario</summary>
+
+AG Grid wrapped in a React component. Parent state changes (e.g., a notification badge update) cause the entire grid to re-render — 50K rows flicker and scroll position resets. The `rowData` prop is recreated on every parent render.
+
+</details>
+
+**Ask:** Why does the grid re-render on unrelated state changes, and how do you fix it?
+
+<details>
+<summary>✅ Expected Signals</summary>
+
+- `rowData` is a new array reference on every render → AG Grid detects a change and re-renders
+- **Fix 1:** `useMemo` on `rowData` with proper deps so the reference is stable
+- **Fix 2:** don't pass `rowData` as prop at all — use `gridApi.applyTransaction()` for updates (AG Grid manages its own data internally)
+- **Fix 3:** memoize the AG Grid component with `React.memo` and stabilize all callback props with `useCallback`
+- Wrap the grid in its own component that only receives grid-related props, isolated from parent re-renders
+- `deltaRowDataMode: true` + `getRowId` for efficient diffing
+
+</details>
+
+<details>
+<summary>🔗 Follow-up</summary>
+
+- `reactiveCustomComponents` flag in AG Grid v31+
+- `gridApi` vs declarative props — when to use each
+- AG Grid + React Compiler interaction
+- Performance profiling AG Grid with React DevTools
+
+</details>
+
+---
+
+## RE-M21 · React Hook Form Registers Inputs But Validation Never Fires
+
+**Concept:** React Hook Form basics — `register`, `handleSubmit`, validation modes
+
+<details>
+<summary>📋 Scenario</summary>
+
+A dev sets up React Hook Form:
+
+```jsx
+const { register, handleSubmit } = useForm();
+<input {...register("email", { required: true, pattern: /^\S+@\S+$/ })} />
+```
+
+Validation works on submit but users complain they don't see errors until clicking the button. Product wants real-time validation as users type.
+
+</details>
+
+**Ask:** Why does validation only fire on submit, and how do you change the validation timing?
+
+<details>
+<summary>✅ Expected Signals</summary>
+
+- Default `mode` is `"onSubmit"` — validation only fires when `handleSubmit` is called
+- **Fix:** `useForm({ mode: "onChange" })` for real-time, or `mode: "onBlur"` for on-field-exit
+- `mode: "onTouched"` validates on first blur, then on every change (best UX balance)
+- Use `formState.errors` to display per-field error messages
+- **Gotcha:** `mode: "onChange"` triggers re-renders on every keystroke — for large forms, `"onBlur"` or `"onTouched"` is more performant
+- `trigger("fieldName")` for manual validation of specific fields
+
+</details>
+
+<details>
+<summary>🔗 Follow-up</summary>
+
+- `reValidateMode` for controlling re-validation after first error
+- Async validation with `validate` function
+- `useFormState({ name: "email" })` to subscribe to individual field state
+- React Hook Form DevTools for debugging
+
+</details>
+
+---
+
