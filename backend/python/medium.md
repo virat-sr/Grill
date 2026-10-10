@@ -215,3 +215,177 @@ class PaymentGateway(ABC):
 
 ---
 
+## PY-M6 · The Config Class With Two Validation Stories
+
+**Concept:** `dataclasses` vs Pydantic models
+
+<details>
+<summary>📋 Scenario</summary>
+
+A `@dataclass` for configuration with 30 lines of `__post_init__` checks. Reviewer suggests Pydantic. Another dev argues dataclasses are stdlib. PR stalls.
+
+</details>
+
+**Ask:** When do you pick `dataclass` and when `BaseModel`? What do you lose with each?
+
+<details>
+<summary>✅ Expected Signals</summary>
+
+| | `dataclass` | Pydantic `BaseModel` |
+|---|---|---|
+| **Dependencies** | Stdlib | External |
+| **Validation** | Manual (`__post_init__`) | Automatic, with coercion |
+| **Serialization** | Manual | Built-in (JSON, dict) |
+| **Schema generation** | No | Yes (OpenAPI) |
+| **Instantiation perf** | Fast | Overhead for validation |
+| **Best for** | Internal data containers | API boundaries, external data |
+
+- `dataclass(slots=True, frozen=True)` in 3.10+ covers immutable value objects
+- Middle ground: `pydantic.TypeAdapter` for ad-hoc validation
+
+</details>
+
+<details>
+<summary>🔗 Follow-up</summary>
+
+- `pydantic.dataclasses` decorator (dataclass + validation)
+- `attrs` as a third option
+- `msgspec` for high-perf serialization
+
+</details>
+
+---
+
+## PY-M7 · The Cache That Leaked Memory for Months
+
+**Concept:** `functools` — `lru_cache`, `partial`, `wraps`
+
+<details>
+<summary>📋 Scenario</summary>
+
+```python
+class UserService:
+    @lru_cache(maxsize=None)
+    def get_user(self, user_id):
+        return db.fetch(user_id)
+```
+
+Memory grows linearly. Even after instances are deleted, cached entries persist — the cache holds a reference to `self`.
+
+</details>
+
+**Ask:** Why does `lru_cache` on a method cause a memory leak? Two ways to fix it.
+
+<details>
+<summary>✅ Expected Signals</summary>
+
+- `lru_cache` caches based on **all arguments including `self`** — each instance creates unique entries
+- Cache holds a **strong reference** to `self` → prevents garbage collection
+
+**Fixes:**
+1. `functools.cached_property` for no-arg computations
+2. Move cached function to module level, pass data not `self`
+3. Per-instance cache in `__init__` (e.g., a dict)
+
+</details>
+
+<details>
+<summary>🔗 Follow-up</summary>
+
+- `cache` (unbounded `lru_cache` shorthand in 3.9+)
+- `cached_property` thread safety
+- `partial` for pre-binding arguments
+- Writing a custom cache decorator with TTL
+
+</details>
+
+---
+
+## PY-M8 · The Pipeline That Ran Out of Memory on Large Files
+
+**Concept:** Generators and `yield from`
+
+<details>
+<summary>📋 Scenario</summary>
+
+Data pipeline reads a 50GB CSV, transforms rows, writes to DB. Original: `rows = list(csv.reader(open(file)))` → OOM. Dev refactors to generators but chaining multiple stages gets ugly.
+
+</details>
+
+**Ask:** Refactor to a generator pipeline. What does `yield from` buy you?
+
+<details>
+<summary>✅ Expected Signals</summary>
+
+```python
+def read(file):
+    for row in csv.reader(open(file)):
+        yield row
+
+def transform(rows):
+    for row in rows:
+        yield process(row)
+
+# Chain: lazy, one row in memory at a time
+write(validate(transform(read(file))))
+```
+
+- `yield from` delegates to a sub-generator, forwarding `send()`, `throw()`, and `return` values
+- Flattens nested iteration without intermediate lists
+- Entire pipeline is **pull-based** — consumer drives the chain
+
+</details>
+
+<details>
+<summary>🔗 Follow-up</summary>
+
+- Generator `.send()` and `.throw()`
+- `itertools.chain` vs `yield from`
+- Async generators (`async for`)
+- Generator-based coroutines (pre-`async/await` history)
+
+</details>
+
+---
+
+## PY-M9 · The Image Processing That Couldn't Use All Cores
+
+**Concept:** Multiprocessing vs threading vs asyncio
+
+<details>
+<summary>📋 Scenario</summary>
+
+Image resizing: 1000 images.
+- `threading.Thread` per image → CPU at 25% (1 core of 4)
+- `asyncio` → same
+- `multiprocessing.Pool(4)` → all cores saturated, 4x faster
+
+</details>
+
+**Ask:** Why don't threads and asyncio help for CPU-bound work? When do you pick each?
+
+<details>
+<summary>✅ Expected Signals</summary>
+
+| Approach | Best for | Why |
+|----------|----------|-----|
+| `asyncio` | I/O-bound (10K+ connections) | Single-threaded cooperative multitasking |
+| `threading` | I/O-bound (simpler) | GIL released during I/O waits |
+| `multiprocessing` | CPU-bound | Separate processes, separate GILs |
+
+- **Mixed workloads:** `asyncio` + `run_in_executor` for CPU tasks
+
+</details>
+
+<details>
+<summary>🔗 Follow-up</summary>
+
+- `concurrent.futures` unified API
+- `multiprocessing` pickle limitations
+- Python 3.12+ per-interpreter GIL experiments
+- `joblib` for data science workloads
+
+</details>
+
+---
+
