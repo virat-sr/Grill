@@ -802,3 +802,189 @@ Validation works on submit but users complain they don't see errors until clicki
 
 ---
 
+## RE-M22 · React Hook Form With Zod Validation Has Two Sources of Truth
+
+**Concept:** React Hook Form + Zod/Yup resolver integration
+
+<details>
+<summary>📋 Scenario</summary>
+
+A form has validation rules in both the `register` options and a Zod schema. The Zod schema says `age` must be ≥ 18, but the register says `min: 0`. Conflicting rules cause confusion — which wins? Adding a new field requires updating both places.
+
+</details>
+
+**Ask:** How do you use a single validation schema as the source of truth?
+
+<details>
+<summary>✅ Expected Signals</summary>
+
+```jsx
+import { useForm } from "react-hook-form";
+import { zodResolver } from "@hookform/resolvers/zod";
+import { z } from "zod";
+
+const schema = z.object({
+  email: z.string().email(),
+  age: z.number().min(18),
+});
+
+const { register, handleSubmit } = useForm({
+  resolver: zodResolver(schema),
+});
+
+<input {...register("age", { valueAsNumber: true })} />
+```
+
+- Use `resolver` as the **single source of truth** — remove inline validation from `register`
+- `register` only handles DOM concerns (`valueAsNumber`, `valueAsDate`)
+- Zod schema is reusable: same schema validates API requests on the backend
+- `z.infer<typeof schema>` auto-generates the TypeScript type
+
+</details>
+
+<details>
+<summary>🔗 Follow-up</summary>
+
+- Yup vs Zod resolver trade-offs
+- Async schema validation (e.g., checking username availability)
+- Discriminated unions in Zod for conditional form sections
+- `superRefine` for cross-field validation
+
+</details>
+
+---
+
+## RE-M23 · React Hook Form Dynamic Fields Array Loses Data
+
+**Concept:** React Hook Form `useFieldArray` for dynamic forms
+
+<details>
+<summary>📋 Scenario</summary>
+
+An order form lets users add line items dynamically. Dev uses `useState` for the array and `register` per field. Adding/removing items causes fields to swap values — item 3's name appears in item 2's field after removing item 1. Users submit orders with wrong line items.
+
+</details>
+
+**Ask:** Why do field values get mixed up, and what's the correct approach?
+
+<details>
+<summary>✅ Expected Signals</summary>
+
+- `register` indexes fields by array position. When items are removed, positions shift but register references don't update correctly
+- **Fix:** use `useFieldArray` from react-hook-form:
+  ```jsx
+  const { fields, append, remove } = useFieldArray({ control, name: "items" });
+  
+  {fields.map((field, index) => (
+    <input key={field.id} {...register(`items.${index}.name`)} />
+  ))}
+  ```
+- `field.id` (not `index`) as the `key` prop — stable identity across add/remove
+- `useFieldArray` manages the array internally, handles index shifting correctly
+- `append`, `prepend`, `insert`, `remove`, `swap`, `move` for all operations
+
+</details>
+
+<details>
+<summary>🔗 Follow-up</summary>
+
+- Nested field arrays (e.g., order → line items → options)
+- `useFieldArray` with default values from API
+- Performance with 100+ dynamic fields
+- `useWatch` for reactive dependent fields within the array
+
+</details>
+
+---
+
+## RE-M24 · React Hook Form Can't Handle a Custom Component Library
+
+**Concept:** React Hook Form with `Controller` for controlled components
+
+<details>
+<summary>📋 Scenario</summary>
+
+Team uses a custom `<DatePicker>` and `<Select>` from their design system. These don't expose a native `ref` or `onChange` that `register` expects. Dev tries `register` — fields show as empty, values aren't captured on submit.
+
+</details>
+
+**Ask:** How do you integrate controlled third-party components with React Hook Form?
+
+<details>
+<summary>✅ Expected Signals</summary>
+
+```jsx
+import { Controller } from "react-hook-form";
+
+<Controller
+  name="startDate"
+  control={control}
+  rules={{ required: "Start date is required" }}
+  render={({ field, fieldState }) => (
+    <DatePicker
+      value={field.value}
+      onChange={field.onChange}
+      onBlur={field.onBlur}
+      error={fieldState.error?.message}
+    />
+  )}
+/>
+```
+
+- `register` works with native HTML elements (they expose `ref` + `onChange`)
+- `Controller` bridges React Hook Form with any controlled component
+- `field` object provides `value`, `onChange`, `onBlur`, `ref`
+- `fieldState` provides `error`, `isDirty`, `isTouched`
+- **Gotcha:** `Controller` re-renders on value change (it's controlled) — for large forms, isolate heavy components
+
+</details>
+
+<details>
+<summary>🔗 Follow-up</summary>
+
+- `useController` hook as an alternative to `Controller` component
+- `register` vs `Controller` performance characteristics
+- Wrapping `Controller` in a reusable `FormField` component
+- `shouldUnregister` behavior when fields conditionally mount/unmount
+
+</details>
+
+---
+
+## RE-M25 · SSE Connection Drops and Client Misses Events
+
+**Concept:** Server-Sent Events reconnection and missed event recovery
+
+<details>
+<summary>📋 Scenario</summary>
+
+A live dashboard uses SSE (`EventSource`) to receive real-time updates. When the user's laptop goes to sleep and wakes up, the connection is dead. `EventSource` auto-reconnects, but events that occurred during the gap are lost. The dashboard shows stale data until the next event arrives.
+
+</details>
+
+**Ask:** How does SSE reconnection work, and how do you handle missed events?
+
+<details>
+<summary>✅ Expected Signals</summary>
+
+- `EventSource` auto-reconnects on connection loss (built-in)
+- Server sends `id:` field with each event. On reconnect, browser sends `Last-Event-ID` header
+- Server must implement: on reconnect with `Last-Event-ID`, replay events since that ID (from a buffer, DB, or Redis stream)
+- If the gap is too large: server sends a "full-sync" event telling the client to refetch the entire state
+- `retry:` field controls reconnection delay (in ms)
+- **Gotcha:** `EventSource` doesn't support custom headers — can't send JWT. Use query param token or cookie-based auth
+
+</details>
+
+<details>
+<summary>🔗 Follow-up</summary>
+
+- `EventSource` vs `fetch` with `ReadableStream` for SSE (the latter supports headers)
+- SSE vs WebSocket decision matrix (SSE is simpler for server→client only)
+- Server-side event buffering strategies (ring buffer, Redis Streams)
+- `visibilitychange` event to detect tab wake and trigger manual reconnect
+
+</details>
+
+---
+
