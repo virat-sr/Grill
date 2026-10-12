@@ -389,3 +389,191 @@ Image resizing: 1000 images.
 
 ---
 
+## PY-M10 · The Circular Reference That Survived `del`
+
+**Concept:** Python memory management — reference counting + GC
+
+<details>
+<summary>📋 Scenario</summary>
+
+Tree data structure with parent→child and child→parent references. After deleting the root, objects still exist. Disabling cyclic GC with `gc.disable()` ("for performance") made the leak permanent.
+
+</details>
+
+**Ask:** How does Python's garbage collection actually work? Why did disabling GC cause a leak?
+
+<details>
+<summary>✅ Expected Signals</summary>
+
+```
+Primary:    Reference counting → freed when refcount hits 0
+Secondary:  Cyclic GC (generational) → detects and breaks cycles
+```
+
+- Circular references (A→B→A) never reach 0 via refcounting alone
+- Disabling GC = cycles never collected
+- **Fix:** `weakref.ref()` for the back-reference (child→parent), breaking the cycle
+- `gc.collect()` can be called manually
+
+</details>
+
+<details>
+<summary>🔗 Follow-up</summary>
+
+- Generational GC (gen0/1/2)
+- `__del__` finalizer preventing collection
+- `weakref.finalize`
+- `gc.get_referrers()` for debugging
+- `tracemalloc` for memory tracking
+
+</details>
+
+---
+
+## PY-M11 · The DB Connection That Leaked on Exception
+
+**Concept:** Custom context managers (`__enter__`/`__exit__`)
+
+<details>
+<summary>📋 Scenario</summary>
+
+```python
+conn = open_db()
+result = query(conn)   # 💥 Raises
+conn.close()           # Never runs → connections leak until pool exhausts
+```
+
+Dev wraps in `try/finally`, but every call site has 5-line boilerplate.
+
+</details>
+
+**Ask:** Write a context manager for this. When would you use `contextlib.contextmanager` instead of a class?
+
+<details>
+<summary>✅ Expected Signals</summary>
+
+```python
+# Generator-based (simpler for acquire/release)
+@contextlib.contextmanager
+def db_connection():
+    conn = open_db()
+    try:
+        yield conn
+    finally:
+        conn.close()
+
+# Class-based (for reusable, stateful contexts)
+class DBConnection:
+    def __enter__(self):
+        self.conn = open_db()
+        return self.conn
+    def __exit__(self, exc_type, exc_val, exc_tb):
+        self.conn.close()
+```
+
+- `__exit__` returning `True` suppresses the exception (rarely wanted)
+
+</details>
+
+<details>
+<summary>🔗 Follow-up</summary>
+
+- `contextlib.asynccontextmanager` for async
+- `ExitStack` for dynamic context management
+- `contextlib.suppress` for ignoring specific exceptions
+- Context manager reuse (why you can't re-enter most of them)
+
+</details>
+
+---
+
+## PY-M12 · The Hot-Patch That Broke in Production
+
+**Concept:** Monkey patching dangers
+
+<details>
+<summary>📋 Scenario</summary>
+
+```python
+# At startup
+third_party.module.broken_function = our_fixed_version
+```
+
+Works in tests. In production, another library imports `broken_function` **before** the patch runs — holds a reference to the original. Fix works in some code paths but not others.
+
+</details>
+
+**Ask:** Why is this fragile? What are safer alternatives?
+
+<details>
+<summary>✅ Expected Signals</summary>
+
+| Import style | Sees the patch? |
+|-------------|----------------|
+| `import module; module.func()` | ✅ (attribute access at call time) |
+| `from module import func; func()` | ❌ (captured reference at import time) |
+
+- Import order dependency makes this non-deterministic
+
+**Safer alternatives:**
+1. Subclass and override
+2. Wrapper/adapter pattern
+3. Fork and vendor the fix
+4. `unittest.mock.patch` (designed to handle this correctly)
+
+</details>
+
+<details>
+<summary>🔗 Follow-up</summary>
+
+- `sys.modules` manipulation
+- `importlib.reload` pitfalls
+- `unittest.mock.patch` as context manager
+- Vendoring vs forking third-party code
+
+</details>
+
+---
+
+## PY-M13 · The Log That Nobody Could Search
+
+**Concept:** `collections` module — `defaultdict`, `Counter`, `deque`, `OrderedDict`
+
+<details>
+<summary>📋 Scenario</summary>
+
+Log analysis script with three problems:
+1. Manual counting: `if key in counts: counts[key] += 1 else: counts[key] = 1`
+2. Sorting entire dict for top-10
+3. Sliding window with `list.pop(0)` → gets slower as list grows
+
+</details>
+
+**Ask:** Refactor using the `collections` module. What's the complexity improvement?
+
+<details>
+<summary>✅ Expected Signals</summary>
+
+| Problem | Solution | Complexity |
+|---------|----------|------------|
+| Counting | `Counter(error_types)` | One line |
+| Top-N | `.most_common(10)` | O(n log k) via `heapq`, not O(n log n) |
+| Sliding window | `deque(maxlen=1000)` | O(1) append/popleft |
+
+- `list.pop(0)` is **O(n)** because it shifts every element
+- `defaultdict(int)` as an alternative to Counter for custom logic
+
+</details>
+
+<details>
+<summary>🔗 Follow-up</summary>
+
+- `Counter` arithmetic (subtraction, intersection)
+- `deque.rotate()`
+- `OrderedDict` move_to_end for LRU
+- `ChainMap` for layered configs
+
+</details>
+
+---
+
