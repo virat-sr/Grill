@@ -577,3 +577,97 @@ Log analysis script with three problems:
 
 ---
 
+## PY-M14 · The Path Join That Broke on Windows
+
+**Concept:** `pathlib` vs `os.path`
+
+<details>
+<summary>📋 Scenario</summary>
+
+```python
+filepath = data_dir + "/" + filename  # Breaks on Windows!
+```
+
+50+ string concatenations for paths scattered across the codebase.
+
+</details>
+
+**Ask:** Refactor to `pathlib`. What operations become simpler?
+
+<details>
+<summary>✅ Expected Signals</summary>
+
+```python
+from pathlib import Path
+
+path = Path(data_dir) / filename     # Cross-platform
+path.stem                             # Filename without extension
+path.suffix                           # Extension
+path.with_suffix('.csv')              # Change extension
+path.parent                           # Directory
+path.mkdir(parents=True, exist_ok=True)
+path.read_text() / path.write_text()  # Simple I/O
+```
+
+- `/` operator is cross-platform
+- `Path` is an object, not a string — `str(path)` when APIs need a string
+
+</details>
+
+<details>
+<summary>🔗 Follow-up</summary>
+
+- `PurePosixPath` vs `PureWindowsPath` for cross-platform testing
+- `path.glob()` and `path.rglob()` for recursive search
+- `path.resolve()` for absolute paths
+- Compatibility with `os.fspath()`
+
+</details>
+
+---
+
+## PY-M15 · The Microservice With Useless Logs
+
+**Concept:** Logging best practices — structured logging, levels, handlers
+
+<details>
+<summary>📋 Scenario</summary>
+
+Service uses `print()` everywhere. Someone "upgrades" to `logging.basicConfig(level=DEBUG)` — now urllib3 connection details and SQLAlchemy echoes flood logs at 10GB/day.
+
+</details>
+
+**Ask:** Design the logging setup for a production microservice.
+
+<details>
+<summary>✅ Expected Signals</summary>
+
+```python
+# Silence noisy libraries
+logging.getLogger('urllib3').setLevel(logging.WARNING)
+logging.getLogger('sqlalchemy').setLevel(logging.WARNING)
+
+# App-specific logger
+logger = logging.getLogger(__name__)
+```
+
+**Production setup:**
+- JSON formatter (`python-json-logger`) with fields: `request_id`, `user_id`, `duration_ms`
+- **Levels:** DEBUG for dev only, INFO for request flow, WARNING for recoverable, ERROR for failures
+- **Handlers:** stderr for console, file/syslog/CloudWatch for persistence
+- Never log sensitive data (passwords, tokens)
+
+</details>
+
+<details>
+<summary>🔗 Follow-up</summary>
+
+- `structlog` for structured logging
+- Correlation IDs across microservices
+- `logging.config.dictConfig` for declarative setup
+- `contextvars` for request-scoped log context
+- Log sampling at high throughput
+
+</details>
+
+---
