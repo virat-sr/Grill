@@ -327,3 +327,194 @@ class IntField:
 
 ---
 
+## PY-H8 · Auto-Registering Plugins Without Import
+
+**Concept:** Metaclass-based plugin registration systems
+
+<details>
+<summary>📋 Scenario</summary>
+
+Plugins in `plugins/` directory. Each defines a class inheriting `BasePlugin`. Every new plugin must be manually added to `REGISTRY` in `__init__.py`. Devs forget → plugins silently don't load.
+
+</details>
+
+**Ask:** Design auto-registration so defining a subclass registers it. No manual list.
+
+<details>
+<summary>✅ Expected Signals</summary>
+
+```python
+class BasePlugin:
+    _registry = {}
+
+    def __init_subclass__(cls, **kwargs):
+        super().__init_subclass__(**kwargs)
+        if not inspect.isabstract(cls):  # Don't register abstract bases
+            cls._registry[cls.__name__] = cls
+```
+
+**Discovery:** `importlib` + `pkgutil.walk_packages()` to auto-import all modules in `plugins/` → triggers class creation and auto-registration.
+
+- `__init_subclass__` (3.6+) preferred over metaclasses for most registration
+- **Gotcha:** abstract base plugins should NOT register themselves
+
+</details>
+
+<details>
+<summary>🔗 Follow-up</summary>
+
+- `entry_points` in `pyproject.toml` for external plugins
+- `abc.ABCMeta` combined with registration
+- `__init_subclass__` kwargs for plugin metadata
+- Django's `AppConfig.ready()` as a real-world pattern
+
+</details>
+
+---
+
+## PY-H9 · Calling a C Library Without Writing C
+
+**Concept:** `ctypes`/`cffi` for calling C libraries
+
+<details>
+<summary>📋 Scenario</summary>
+
+Vendor supplies a `.so`/`.dll` for hardware encryption. C signature:
+
+```c
+int encrypt(const char* input, size_t len, char* output, size_t* out_len);
+```
+
+Dev tries `ctypes` but gets segfaults on certain inputs.
+
+</details>
+
+**Ask:** Correctly bind this function. Why is it segfaulting? When would you use `cffi` instead?
+
+<details>
+<summary>✅ Expected Signals</summary>
+
+**Segfault causes:**
+- Wrong `argtypes`/`restype` declaration (default is `c_int` for everything)
+- Not allocating the output buffer
+- Passing Python string where `c_char_p` expects bytes
+
+```python
+lib.encrypt.argtypes = [c_char_p, c_size_t, c_char_p, POINTER(c_size_t)]
+lib.encrypt.restype = c_int
+output = create_string_buffer(1024)
+out_len = c_size_t()
+lib.encrypt(input_bytes, len(input_bytes), output, byref(out_len))
+```
+
+**`cffi` advantages:**
+- `ffi.cdef()` parses C header directly (less manual type mapping)
+- Better error messages
+- ABI and API modes
+- Works with PyPy
+
+- `ctypes` releases the GIL during C calls by default
+
+</details>
+
+<details>
+<summary>🔗 Follow-up</summary>
+
+- `cffi` API mode vs ABI mode
+- `pybind11` for C++ (more Pythonic)
+- Memory management (who frees the output buffer?)
+- `ctypes.Structure` for complex structs
+- Cython as an alternative
+
+</details>
+
+---
+
+## PY-H10 · The Hot Loop That Needed 10x Speedup
+
+**Concept:** Profiling and optimization — `cProfile`, `line_profiler`, algorithmic vs constant-factor
+
+<details>
+<summary>📋 Scenario</summary>
+
+Data pipeline: 10M records, `for` loop takes 45 seconds. `multiprocessing` gets 12s (4 cores) — target is 2 seconds. Profiling: 80% of time in one function doing string parsing with regex.
+
+</details>
+
+**Ask:** Walk through your optimization approach.
+
+<details>
+<summary>✅ Expected Signals</summary>
+
+| Step | Action |
+|------|--------|
+| 1 | `cProfile` to confirm bottleneck function |
+| 2 | `line_profiler` (`@profile`) to find the hot line |
+| 3 | **Algorithm first:** can regex be replaced with `str.split()`/`str.find()`? (Often 5-10x faster) |
+| 4 | Pre-compile regex (`re.compile()`), non-capturing groups, avoid catastrophic backtracking |
+| 5 | Batch with `pandas` vectorized string ops or rewrite hot function in Cython/C |
+| 6 | `str.translate()` + `str.maketrans()` for character-level transforms (C-speed) |
+
+**Hierarchy:** algorithm > data structure > language-level optimization > C extension
+
+</details>
+
+<details>
+<summary>🔗 Follow-up</summary>
+
+- `scalene` profiler (line-level CPU + memory + GPU)
+- `mypyc` for compiling type-annotated Python to C
+- `polars` vs `pandas` for string operations
+- `re2` for guaranteed linear-time regex
+
+</details>
+
+---
+
+## PY-H11 · Rate-Limiting Upstream API Calls Across Workers
+
+**Concept:** Concurrency patterns — producer-consumer with asyncio, semaphore-based rate limiting
+
+<details>
+<summary>📋 Scenario</summary>
+
+Async service calls external AI API: 100 req/s limit. 500 concurrent requests. `asyncio.Semaphore(100)` limits concurrency but not rate — 100 fire instantly, then 100 more → burst-then-pause → 429s.
+
+</details>
+
+**Ask:** Design a true rate limiter (100 req/s sustained) using asyncio primitives.
+
+<details>
+<summary>✅ Expected Signals</summary>
+
+**Key insight:** `Semaphore` controls **concurrency** (how many at once), not **rate** (how many per second).
+
+**Token bucket:**
+```python
+async def token_refiller(queue):
+    while True:
+        await asyncio.sleep(0.01)  # 1 token per 10ms = 100/s
+        try:
+            queue.put_nowait(True)
+        except asyncio.QueueFull:
+            pass
+
+# Consumer: await queue.get() before each API call
+```
+
+**Multi-worker:** Redis-based rate limit (can't share asyncio primitives across processes)
+
+</details>
+
+<details>
+<summary>🔗 Follow-up</summary>
+
+- Distributed rate limiting with Redis `MULTI`/`EXEC`
+- Leaky bucket vs token bucket
+- Backpressure propagation (return 503 to callers)
+- `asyncio.TaskGroup` for structured concurrency
+
+</details>
+
+---
+
