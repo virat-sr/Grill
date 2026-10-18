@@ -988,3 +988,105 @@ A live dashboard uses SSE (`EventSource`) to receive real-time updates. When the
 
 ---
 
+## RE-M26 · SSE Feed Causes Memory Leak from Unmounted Components
+
+**Concept:** SSE lifecycle management in React
+
+<details>
+<summary>📋 Scenario</summary>
+
+A notification feed component uses `EventSource` to stream updates. When the user navigates away, the component unmounts but the `EventSource` connection stays open. After navigating between pages 20 times, Chrome's network tab shows 20 open SSE connections. Memory usage grows steadily.
+
+</details>
+
+**Ask:** How do you properly manage SSE connection lifecycle in a React component?
+
+<details>
+<summary>✅ Expected Signals</summary>
+
+```jsx
+useEffect(() => {
+  const es = new EventSource('/api/notifications/stream');
+
+  es.onmessage = (event) => {
+    setNotifications(prev => [...prev, JSON.parse(event.data)]);
+  };
+
+  es.onerror = () => {
+    // EventSource auto-reconnects, but log for monitoring
+  };
+
+  return () => es.close(); // Cleanup!
+}, []);
+```
+
+- `EventSource.close()` in `useEffect` cleanup — prevents leaked connections
+- For StrictMode double-mount: the cleanup closes the first connection, second mount creates a new one (correct behavior)
+- Use a ref to track connection state if you need to prevent duplicate connections
+- **Gotcha:** `setNotifications(prev => [...prev, ...])` — unbounded array growth. Add a max length or use a ring buffer
+
+</details>
+
+<details>
+<summary>🔗 Follow-up</summary>
+
+- Shared SSE connection across components (via Context or module-level singleton)
+- `useSyncExternalStore` for SSE-driven global state
+- Reconnection backoff strategy
+- Testing SSE handlers with MSW
+
+</details>
+
+---
+
+## RE-M27 · SSE Renders Every Token and Kills Performance
+
+**Concept:** Batching SSE updates for rendering performance
+
+<details>
+<summary>📋 Scenario</summary>
+
+An AI chat component receives LLM tokens via SSE, one per event (~100 tokens/second). Each token triggers `setState` → re-render. React Profiler shows 100 renders/second. The UI stutters, especially on mobile. Typing in the input field feels laggy because renders block the main thread.
+
+</details>
+
+**Ask:** How do you batch high-frequency SSE events to reduce renders?
+
+<details>
+<summary>✅ Expected Signals</summary>
+
+- Accumulate tokens in a ref, flush to state on a schedule:
+  ```jsx
+  const bufferRef = useRef('');
+
+  useEffect(() => {
+    const es = new EventSource('/api/chat/stream');
+    es.onmessage = (e) => { bufferRef.current += e.data; };
+
+    const interval = setInterval(() => {
+      if (bufferRef.current) {
+        setText(prev => prev + bufferRef.current);
+        bufferRef.current = '';
+      }
+    }, 50); // ~20fps, smooth enough for text
+
+    return () => { es.close(); clearInterval(interval); };
+  }, []);
+  ```
+- `requestAnimationFrame` instead of `setInterval` for display-synced updates
+- `useDeferredValue` on the displayed text so the input stays responsive
+- **Alternative:** don't store each token in React state at all — append directly to a DOM element via ref for zero-render streaming, then sync to state when streaming completes
+
+</details>
+
+<details>
+<summary>🔗 Follow-up</summary>
+
+- `startTransition` for lower-priority streaming text updates
+- Markdown rendering during streaming (don't parse until sentence boundary)
+- `useOptimistic` for user message display while streaming
+- Measuring rendering budget with `PerformanceObserver`
+
+</details>
+
+---
