@@ -518,3 +518,188 @@ async def token_refiller(queue):
 
 ---
 
+## PY-H12 · The Dependency That Broke the Build
+
+**Concept:** Python packaging — pyproject.toml, wheels, editable installs, dependency resolution
+
+<details>
+<summary>📋 Scenario</summary>
+
+Three issues:
+1. `pip install -e .` fails — `ModuleNotFoundError` for a package in `src/`
+2. Different `numpy` version than CI despite identical `requirements.txt`
+3. Pinning `numpy==1.24.0` → 10-minute pip resolve → failure
+
+</details>
+
+**Ask:** Diagnose all three. How does pip's dependency resolver work?
+
+<details>
+<summary>✅ Expected Signals</summary>
+
+| Issue | Cause | Fix |
+|-------|-------|-----|
+| `src` layout not found | Missing `[tool.setuptools.packages.find] where = ["src"]` | Add to pyproject.toml |
+| Different versions | `requirements.txt` doesn't pin transitive deps | `pip-compile` from `pip-tools` or `uv pip compile` |
+| Resolve timeout | Backtracking on conflicting constraints | `pip install --dry-run` or `pipdeptree` to find conflict |
+
+- Knows the difference between `build-system.requires` and project `dependencies`
+
+</details>
+
+<details>
+<summary>🔗 Follow-up</summary>
+
+- `uv` as a fast resolver/installer
+- PEP 517/518 build system
+- `hatchling` vs `setuptools` vs `flit`
+- `--constraint` files
+- Wheel caching and `--no-build-isolation`
+
+</details>
+
+---
+
+## PY-H13 · The Type Checker Found the Bug You Didn't
+
+**Concept:** Type system advanced — Protocol, TypeVar, ParamSpec, overload
+
+<details>
+<summary>📋 Scenario</summary>
+
+A `@retry(max_attempts=3)` decorator: `mypy` says return type is `Callable[..., Any]`, losing the original function's signature. IDE shows no parameters or return type.
+
+</details>
+
+**Ask:** How do you type this decorator to preserve the wrapped function's signature?
+
+<details>
+<summary>✅ Expected Signals</summary>
+
+```python
+from typing import ParamSpec, TypeVar, Callable
+
+P = ParamSpec("P")
+R = TypeVar("R")
+
+def retry(max_attempts: int) -> Callable[[Callable[P, R]], Callable[P, R]]:
+    def decorator(func: Callable[P, R]) -> Callable[P, R]:
+        @functools.wraps(func)
+        def wrapper(*args: P.args, **kwargs: P.kwargs) -> R:
+            ...
+        return wrapper
+    return decorator
+```
+
+- `ParamSpec` (PEP 612) preserves parameter types through the decorator
+- `@overload` for decorators with optional args (bare `@retry` vs `@retry(max_attempts=3)`)
+- `Protocol` for structural typing that mypy can check
+
+</details>
+
+<details>
+<summary>🔗 Follow-up</summary>
+
+- `TypeVarTuple` (PEP 646) for variadic generics
+- `Concatenate` for adding parameters
+- `typing.reveal_type()` for debugging
+- `Protocol` with `@runtime_checkable`
+
+</details>
+
+---
+
+## PY-H14 · The Cache That Became an RCE
+
+**Concept:** Pickling security risks and alternatives
+
+<details>
+<summary>📋 Scenario</summary>
+
+ML predictions cached in Redis via `pickle.dumps()` / `pickle.loads()`. Security audit: shared Redis → any compromised service can craft a malicious pickle payload → arbitrary code execution on deserialize.
+
+</details>
+
+**Ask:** How does pickle RCE work, and what's the mitigation?
+
+<details>
+<summary>✅ Expected Signals</summary>
+
+**Attack:** `pickle.loads()` calls `__reduce__()` during deserialization, which can execute arbitrary callables:
+
+```python
+class Exploit:
+    def __reduce__(self):
+        return (os.system, ("malicious_command",))
+```
+
+**Mitigations:**
+
+| # | Approach | Detail |
+|---|----------|--------|
+| 1 | Use `json`/`msgpack` | Fastest fix for simple data |
+| 2 | HMAC-sign payloads | Verify signature before loading |
+| 3 | Custom `Unpickler` | `find_class()` override to whitelist classes |
+| 4 | Redis ACLs | Namespace keys per service |
+| 5 | `safetensors` format | For ML models specifically |
+
+- `yaml.load()` without `Loader=SafeLoader` has the same vulnerability class
+
+</details>
+
+<details>
+<summary>🔗 Follow-up</summary>
+
+- `safetensors` vs `pickle` for PyTorch/HuggingFace models
+- `shelve` module (uses pickle internally)
+- `cattrs` for structured serialization
+- `__reduce_ex__` protocol
+
+</details>
+
+---
+
+## PY-H15 · The Worker That Wouldn't Die
+
+**Concept:** Signal handling and graceful shutdown in services
+
+<details>
+<summary>📋 Scenario</summary>
+
+Python service in Kubernetes. SIGTERM on rolling deploy → event loop exits immediately without draining. Users report incomplete operations — service killed mid-task.
+
+</details>
+
+**Ask:** Implement proper graceful shutdown for an asyncio service with HTTP requests and background workers.
+
+<details>
+<summary>✅ Expected Signals</summary>
+
+**Shutdown sequence:**
+1. Stop accepting new requests (health probe returns unhealthy)
+2. `await` in-flight requests with timeout (e.g., 25s)
+3. Cancel background tasks with `task.cancel()` — task handles `CancelledError` for cleanup
+4. Close DB pools, HTTP sessions
+
+```python
+loop.add_signal_handler(signal.SIGTERM, shutdown_handler)
+```
+
+**Gotchas:**
+- `signal.signal()` handler runs in main thread — in asyncio, use `loop.add_signal_handler()` to avoid re-entrancy
+- `SIGKILL` can't be caught — that's the hard deadline
+- `terminationGracePeriodSeconds` in K8s must exceed your drain time
+
+</details>
+
+<details>
+<summary>🔗 Follow-up</summary>
+
+- `asyncio.shield()` for critical sections that shouldn't be cancelled
+- `atexit` module limitations (doesn't run on SIGKILL)
+- Kubernetes `preStop` hook for extra drain time
+- `systemd` notify protocol for readiness
+
+</details>
+
+---
