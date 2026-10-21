@@ -191,3 +191,165 @@ def get_db():
 
 ---
 
+## FA-E6 · The Async Endpoint That Froze the Server
+
+**Concept:** `async def` vs `def` route handlers
+
+<details>
+<summary>📋 Scenario</summary>
+
+Dev converts all endpoints to `async def`. One calls `time.sleep(5)`. Now ALL endpoints hang for 5 seconds when it's called.
+
+</details>
+
+**Ask:** Why does `time.sleep` inside `async def` block everything? What's the fix?
+
+<details>
+<summary>✅ Expected Signals</summary>
+
+| Handler type | Runs on | Blocking calls |
+|-------------|---------|----------------|
+| `async def` | Main event loop | ❌ Blocks everything |
+| `def` (sync) | Threadpool (automatic) | ✅ Isolated |
+
+- **Fix:** use `def` for sync I/O, or `await asyncio.sleep()` / async DB driver
+- Don't blindly add `async` to everything
+
+</details>
+
+<details>
+<summary>🔗 Follow-up</summary>
+
+- `run_in_executor` for wrapping sync libs
+- Starlette's threadpool behavior
+- Mixing sync and async dependencies
+- Async SQLAlchemy
+
+</details>
+
+---
+
+## FA-E7 · The File Upload That Hit the Memory Limit
+
+**Concept:** Form data and file uploads
+
+<details>
+<summary>📋 Scenario</summary>
+
+```python
+file: bytes = File(...)  # Loads entire file into memory!
+```
+
+Works for small images. Crashes with `MemoryError` on a 500MB video.
+
+</details>
+
+**Ask:** How do you handle large file uploads without loading them entirely into memory?
+
+<details>
+<summary>✅ Expected Signals</summary>
+
+```python
+file: UploadFile = File(...)
+```
+
+- `UploadFile` is **spooled to disk** after a threshold (default 1MB in memory, rest on disk)
+- Access via `await file.read(chunk_size)` for streaming
+- Add a file size check early
+- Provides `filename`, `content_type` metadata
+
+</details>
+
+<details>
+<summary>🔗 Follow-up</summary>
+
+- `python-multipart` requirement
+- Multiple file uploads (`List[UploadFile]`)
+- Streaming to S3/cloud storage
+- File type validation
+
+</details>
+
+---
+
+## FA-E8 · The 500 That Should Have Been 404
+
+**Concept:** Error handling with `HTTPException`
+
+<details>
+<summary>📋 Scenario</summary>
+
+```python
+item = db.query(Item).get(item_id)
+item.name  # 💥 AttributeError when item is None → raw 500 with Python traceback
+```
+
+</details>
+
+**Ask:** How should this be handled? What about consistency across all endpoints?
+
+<details>
+<summary>✅ Expected Signals</summary>
+
+```python
+if not item:
+    raise HTTPException(status_code=404, detail="Item not found")
+```
+
+- For consistency: custom exception class + `@app.exception_handler(ItemNotFound)` → uniform error shape
+- Raw 500s leak implementation details → **security concern**
+- FastAPI's auto-generated 422 for validation already has a consistent format
+
+</details>
+
+<details>
+<summary>🔗 Follow-up</summary>
+
+- Custom exception handlers
+- `RequestValidationError` customization
+- Structured error codes (not just messages)
+- Error logging with context
+
+</details>
+
+---
+
+## FA-E9 · The Route That Never Matched
+
+**Concept:** Path operation ordering (route conflicts)
+
+<details>
+<summary>📋 Scenario</summary>
+
+`@app.get("/items/{item_id}")` declared before `@app.get("/items/latest")`. Hitting `GET /items/latest` returns 422: `"latest" is not a valid integer`.
+
+</details>
+
+**Ask:** Why does declaration order matter? How would you redesign this?
+
+<details>
+<summary>✅ Expected Signals</summary>
+
+- FastAPI checks routes **top-to-bottom**, first match wins
+- `{item_id}` matches "latest" as a string
+
+**Fixes:**
+1. Reorder (static routes first)
+2. Use `Enum` for special values
+3. Prefix: `/items/by-id/{item_id}` and `/items/latest`
+
+- This is a common REST design issue, not a FastAPI bug
+
+</details>
+
+<details>
+<summary>🔗 Follow-up</summary>
+
+- Path operation decorator evaluation order
+- APIRouter ordering when including routers
+- Regex path parameters
+
+</details>
+
+---
+
