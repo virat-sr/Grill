@@ -166,3 +166,89 @@ Search input filters 50,000 items. With `useState` on every keystroke, typing is
 
 ---
 
+## RE-H5 · React Compiler (Auto-Memoization)
+
+**Concept:** React Compiler and its impact on manual memoization
+
+<details>
+<summary>📋 Scenario</summary>
+
+Codebase has 400+ uses of `useMemo`, `useCallback`, and `React.memo` — many added cargo-cult style. Team wants to adopt React Compiler (React 19+). A senior dev asks: "Can we just delete all manual memoization now?"
+
+</details>
+
+**Ask:** What does React Compiler actually do, what can you safely remove, and what breaks?
+
+<details>
+<summary>✅ Expected Signals</summary>
+
+**What it does:** Statically analyzes components at build time and auto-inserts memoization (equivalent to `useMemo`/`useCallback`/`React.memo`) where beneficial.
+
+**Can remove:**
+- Most manual memoization — compiler handles it better with full visibility of dependency graph
+
+**Cannot remove:**
+- `useMemo` used to run expensive initialization only once (guarding side effects)
+- Code relying on referential equality for non-React purposes (third-party lib `===` checks)
+- `React.memo` with custom comparators
+
+**Assumptions:**
+- Compiler assumes components are **pure** — if yours mutate props or have undeclared render side effects, output is wrong
+- It's a Babel plugin (build step), not a runtime change
+
+</details>
+
+<details>
+<summary>🔗 Follow-up</summary>
+
+- `"use no memo"` directive to opt out per-component
+- Compiler's static analysis limitations (dynamic property access, eval)
+- Migration strategy (gradual adoption per file, compiler ESLint plugin)
+
+</details>
+
+---
+
+## RE-H6 · Custom Renderer with react-reconciler
+
+**Concept:** Building a custom React renderer
+
+<details>
+<summary>📋 Scenario</summary>
+
+Desktop diagramming tool renders to HTML5 Canvas. Team wants React's component model for diagram nodes — composable, declarative, with state and hooks. `react-konva` doesn't support your custom hit-testing.
+
+</details>
+
+**Ask:** How would you build a minimal custom React renderer for your Canvas target?
+
+<details>
+<summary>✅ Expected Signals</summary>
+
+Use `react-reconciler` package. Implement the host config:
+
+| Method | Purpose |
+|--------|---------|
+| `createInstance` | Creates your canvas shape object |
+| `appendChild` / `removeChild` | Mutates your scene graph |
+| `commitUpdate` | Applies prop changes to shapes |
+| `prepareUpdate` | Diffs props |
+
+- Reconciler handles the Fiber tree and diffing — you translate mutations into Canvas draw calls
+- Hooks, state, context, Suspense all work **for free**
+- This is how `react-three-fiber`, `react-pdf`, `ink` (terminal UI) all work
+- **Hard part:** mapping React's synchronous commit phase to Canvas render loop (batch mutations + `requestAnimationFrame`)
+
+</details>
+
+<details>
+<summary>🔗 Follow-up</summary>
+
+- `supportsMutation` vs `supportsPersistence` mode in host config
+- Text instances vs element instances
+- Event handling in a custom renderer (you roll your own synthetic events)
+
+</details>
+
+---
+
