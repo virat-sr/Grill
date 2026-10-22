@@ -353,3 +353,263 @@ if not item:
 
 ---
 
+## FA-E10 · The Frontend That Got CORS-Blocked
+
+**Concept:** CORS middleware configuration
+
+<details>
+<summary>📋 Scenario</summary>
+
+React at `localhost:3000` calls FastAPI at `localhost:8000`. Every request fails:
+
+```
+Access to fetch has been blocked by CORS policy
+```
+
+Backend dev says "it works in Postman."
+
+</details>
+
+**Ask:** Why does Postman work but the browser doesn't? Configure CORS in FastAPI.
+
+<details>
+<summary>✅ Expected Signals</summary>
+
+```python
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["http://localhost:3000"],
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+```
+
+- Browsers enforce CORS; Postman doesn't send preflight requests
+- **NOT** `allow_origins=["*"]` in production
+- Understands preflight OPTIONS requests
+
+</details>
+
+<details>
+<summary>🔗 Follow-up</summary>
+
+- `allow_credentials=True` with specific origins (not `*`)
+- Preflight caching (`max_age`)
+- CORS vs CSRF
+- Per-route CORS if needed
+
+</details>
+
+---
+
+## FA-E11 · The Pydantic Model That Accepted Garbage
+
+**Concept:** Pydantic field validation (`Field`, validators)
+
+<details>
+<summary>📋 Scenario</summary>
+
+`CreateUser` model: `email: str` and `age: int`. Accepts `email="not-an-email"` and `age=-5` without complaint. Invalid data hits the database.
+
+</details>
+
+**Ask:** How do you add validation rules without a custom validator for every field?
+
+<details>
+<summary>✅ Expected Signals</summary>
+
+```python
+from pydantic import BaseModel, Field, EmailStr
+
+class CreateUser(BaseModel):
+    email: EmailStr                          # From pydantic[email]
+    age: int = Field(ge=0, le=150)           # Built-in constraints
+```
+
+- Use `Field()` constraints first, custom `@field_validator` for complex logic
+- Pydantic v2 runs validators automatically on instantiation
+
+</details>
+
+<details>
+<summary>🔗 Follow-up</summary>
+
+- `model_validator` for cross-field validation (password confirmation)
+- `BeforeValidator` vs `AfterValidator`
+- Custom types
+- `Annotated` pattern
+
+</details>
+
+---
+
+## FA-E12 · The API Key Committed to GitHub
+
+**Concept:** Environment config with `BaseSettings`
+
+<details>
+<summary>📋 Scenario</summary>
+
+```python
+OPENAI_API_KEY = "sk-..."  # Hardcoded in config.py, pushed to GitHub, compromised in minutes
+```
+
+</details>
+
+**Ask:** What's the FastAPI-idiomatic way to handle configuration?
+
+<details>
+<summary>✅ Expected Signals</summary>
+
+```python
+from pydantic_settings import BaseSettings
+
+class Settings(BaseSettings):
+    openai_api_key: str
+    model_config = SettingsConfigDict(env_file=".env")
+
+@lru_cache
+def get_settings():
+    return Settings()
+
+# Usage: settings: Settings = Depends(get_settings)
+```
+
+- Reads from env vars and `.env` files, type-validates, provides defaults
+- `.env` in `.gitignore`
+- Precedence: env var > `.env` > default
+
+</details>
+
+<details>
+<summary>🔗 Follow-up</summary>
+
+- Secrets managers (AWS SSM, Vault)
+- `SettingsConfigDict(env_prefix="APP_")`
+- Settings for different environments (dev/staging/prod)
+- `Secret` types in Pydantic
+
+</details>
+
+---
+
+## FA-E13 · The API That Broke All Clients on V2
+
+**Concept:** API versioning strategies
+
+<details>
+<summary>📋 Scenario</summary>
+
+V2 of `/users` ships with a different response shape. All mobile clients (still on v1) break immediately — no versioning, endpoint just changed in place.
+
+</details>
+
+**Ask:** What are common API versioning strategies? Which for FastAPI?
+
+<details>
+<summary>✅ Expected Signals</summary>
+
+| Strategy | Example | Pros/Cons |
+|----------|---------|-----------|
+| **URL path** | `/v1/users`, `/v2/users` | Easy with `APIRouter(prefix="/v1")` |
+| **Header** | `Accept: application/vnd.api.v2+json` | Cleaner URLs, harder to test |
+| **Query param** | `?version=2` | Simple but messy |
+
+- Separate routers per version with shared business logic
+- Versioning is about not breaking existing consumers
+
+</details>
+
+<details>
+<summary>🔗 Follow-up</summary>
+
+- Router composition for version sharing
+- Deprecation headers
+- OpenAPI docs per version
+- Gradual migration strategy
+
+</details>
+
+---
+
+## FA-E14 · The Middleware That Couldn't See the Request Body
+
+**Concept:** Request/response lifecycle
+
+<details>
+<summary>📋 Scenario</summary>
+
+Logging middleware reads `await request.body()`. After that, the actual endpoint receives an empty body. Requests break across the entire app.
+
+</details>
+
+**Ask:** Why does reading the body consume it? How do you log request bodies safely?
+
+<details>
+<summary>✅ Expected Signals</summary>
+
+- Request body is a **stream** — once consumed, it's gone
+- To read and re-use: `body = await request.body()` then `request._body = body` to cache (hacky)
+- Better: use a dependency or middleware that sets a scope variable
+- Knows the ASGI lifecycle: receive → middleware → route handler
+
+</details>
+
+<details>
+<summary>🔗 Follow-up</summary>
+
+- `BaseHTTPMiddleware` vs pure ASGI middleware performance
+- `request.state`
+- Middleware ordering
+- `BackgroundTasks` lifecycle
+
+</details>
+
+---
+
+## FA-E15 · The Docs That Confused the Frontend Team
+
+**Concept:** OpenAPI/Swagger auto-documentation
+
+<details>
+<summary>📋 Scenario</summary>
+
+Frontend team uses Swagger UI but endpoints are unsorted, have no descriptions, and query params show Python type annotations instead of human-readable docs.
+
+</details>
+
+**Ask:** How do you make FastAPI's auto-docs useful for frontend consumers?
+
+<details>
+<summary>✅ Expected Signals</summary>
+
+```python
+@app.get(
+    "/users",
+    summary="List users",
+    description="Returns paginated list of active users",
+    tags=["Users"],
+    response_description="List of user objects",
+)
+async def list_users(
+    limit: int = Query(default=20, description="Max results to return"),
+):
+    ...
+```
+
+- Add examples via `Body(examples=[...])` or `model_config = ConfigDict(json_schema_extra={"examples": [...]})`
+- Generated docs are only as good as the metadata you provide
+
+</details>
+
+<details>
+<summary>🔗 Follow-up</summary>
+
+- Custom OpenAPI schema
+- `include_in_schema=False` for internal routes
+- ReDoc vs Swagger UI
+- Generating client SDKs from OpenAPI spec
+
+</details>
+
+---
