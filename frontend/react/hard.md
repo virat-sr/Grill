@@ -252,3 +252,179 @@ Use `react-reconciler` package. Implement the host config:
 
 ---
 
+## RE-H7 · Micro-Frontend — Module Federation
+
+**Concept:** Module Federation for independent deployment
+
+<details>
+<summary>📋 Scenario</summary>
+
+Monolithic React app (2M LOC), 20-minute CI build. AI team (8 devs) and billing team (5 devs) are blocked by each other's merges. Leadership wants independent deployment on separate release cycles, with different React minor versions if needed.
+
+</details>
+
+**Ask:** Design the Module Federation architecture. What are the top 3 things that will bite you?
+
+<details>
+<summary>✅ Expected Signals</summary>
+
+**Architecture:**
+- Webpack 5 Module Federation: host app exposes shell (nav, auth, layout)
+- Each team builds a "remote" exposing entry components
+- Remotes loaded at runtime via `remoteEntry.js` URL
+- Shared dependencies (React, react-dom) declared as singletons
+
+**Top 3 pitfalls:**
+
+| # | Problem | Mitigation |
+|---|---------|------------|
+| 1 | **React version skew** — singleton picks one version, other may break | Pin a range or test both |
+| 2 | **Shared state** — global stores can't span remotes safely | Event bus or props-based contract |
+| 3 | **CSS conflicts** — styles leak between remotes | CSS Modules, Shadow DOM, naming conventions |
+
+- Error boundaries per remote are essential — crashing remote shouldn't kill the shell
+
+</details>
+
+<details>
+<summary>🔗 Follow-up</summary>
+
+- `import maps` as an alternative to Module Federation
+- Single-SPA vs MF trade-offs
+- Shared design system versioning
+- Independent E2E testing per remote
+
+</details>
+
+---
+
+## RE-H8 · Collaborative State with CRDTs
+
+**Concept:** Real-time collaboration using CRDTs in React
+
+<details>
+<summary>📋 Scenario</summary>
+
+AI writing assistant: 5 users co-edit a document. User A types at paragraph 3 while user B deletes paragraph 2. With last-write-wins via WebSocket, B's delete wipes A's concurrent edit. Users are losing work.
+
+</details>
+
+**Ask:** Redesign using CRDTs. How does React integrate with the CRDT state?
+
+<details>
+<summary>✅ Expected Signals</summary>
+
+- Use **Yjs** (or Automerge) — CRDT library handling concurrent operations without conflicts
+- Each character has unique ID and causal ordering; concurrent inserts/deletes converge deterministically
+
+**React integration:**
+1. Yjs doc is source of truth
+2. `useSyncExternalStore` subscribes to Yjs's `observe` events
+3. Mutations go through Yjs API (not `setState`)
+4. Yjs triggers observer → triggers re-render
+5. `y-websocket` provider handles sync
+6. Awareness protocol tracks cursors/selections per user
+
+**Trade-off:** CRDTs grow in memory (tombstones for deletes), need periodic GC
+
+</details>
+
+<details>
+<summary>🔗 Follow-up</summary>
+
+- Operational Transform vs CRDT trade-offs
+- Undo/redo in Yjs (undo manager per user)
+- Offline CRDT sync (operations queue locally, merge on reconnect)
+
+</details>
+
+---
+
+## RE-H9 · Accessible AI Chat — ARIA Live Regions
+
+**Concept:** Screen reader accessibility for dynamic streaming content
+
+<details>
+<summary>📋 Scenario</summary>
+
+AI chatbot streams tokens into the UI. Screen reader users report:
+1. New messages aren't announced
+2. Streaming response is read character-by-character → gibberish
+3. Code blocks are read as a wall of text with no pause
+4. No indication when the AI is "thinking"
+
+</details>
+
+**Ask:** Fix all four issues. Explain the tension between streaming visual updates and screen reader announcements.
+
+<details>
+<summary>✅ Expected Signals</summary>
+
+| Issue | Fix |
+|-------|-----|
+| Messages not announced | `role="log"` + `aria-live="polite"` on message container |
+| Character-by-character reading | Buffer in a ref, announce complete sentences or at 2-3s intervals via visually-hidden element. Visual stream still updates per-token. |
+| Code blocks unreadable | `<code>` with `aria-label="Code block in Python"` + "Copy code" button; `aria-hidden` on decorative syntax highlighting spans |
+| No "thinking" indicator | `aria-busy="true"` on response container + `role="status"` element: "AI is generating a response" |
+
+**Core tension:** Sighted users want real-time token streaming; screen reader users need chunked announcements — these are **different render paths** for the same data.
+
+</details>
+
+<details>
+<summary>🔗 Follow-up</summary>
+
+- `aria-relevant="additions text"` for controlling announcement triggers
+- Focus management when user sends a message
+- Reduced-motion preferences for streaming animations
+- WCAG 2.2 success criteria for status messages (4.1.3)
+
+</details>
+
+---
+
+## RE-H10 · Performance Budgets in CI
+
+**Concept:** Automated performance regression prevention
+
+<details>
+<summary>📋 Scenario</summary>
+
+Over 6 months: Lighthouse score 94 → 58, bundle 180KB → 1.4MB. Three developers each added "just one library." Nobody noticed — no automated check.
+
+</details>
+
+**Ask:** Design a CI pipeline that prevents this from ever happening again.
+
+<details>
+<summary>✅ Expected Signals</summary>
+
+**CI checks:**
+
+| Tool | What it catches |
+|------|----------------|
+| `size-limit` / `bundlesize` | PR fails if any bundle exceeds budget (per-route) |
+| Lighthouse CI | Performance budgets: LCP < 2.5s, TBT < 200ms, CLS < 0.1 |
+| `webpack-bundle-analyzer` | Treemap attached to PR as comment/artifact |
+| Import cost linting | Shows gzipped size of new imports |
+
+**Architecture:**
+- Per-route code splitting (heavy page doesn't penalize others)
+- RUM dashboard (Datadog, Sentry) monitoring field data with alerts on p75 LCP threshold
+
+**Key distinction:** lab data (Lighthouse CI) vs field data (CrUX, RUM) — you need both
+
+</details>
+
+<details>
+<summary>🔗 Follow-up</summary>
+
+- `loading="lazy"` and `fetchpriority="high"` for resource hints
+- Tree-shaking verification (sideEffects in package.json)
+- Dynamic `import()` for heavy components
+- Core Web Vitals as a ranking signal
+
+</details>
+
+---
+
