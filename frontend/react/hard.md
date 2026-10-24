@@ -428,3 +428,242 @@ Over 6 months: Lighthouse score 94 → 58, bundle 180KB → 1.4MB. Three develop
 
 ---
 
+## RE-H11 · Offline-First with Service Workers + IndexedDB
+
+**Concept:** Offline architecture for a React app
+
+<details>
+<summary>📋 Scenario</summary>
+
+Field-service app used by technicians in spotty connectivity. Need to fill out inspection forms, attach photos, submit. Any network drop loses the in-progress form. Product wants: fully offline, sync when back online, handle conflicts.
+
+</details>
+
+**Ask:** Design the offline architecture.
+
+<details>
+<summary>✅ Expected Signals</summary>
+
+```
+┌─────────────┐    ┌──────────────┐    ┌─────────┐
+│ React App   │───▶│ IndexedDB    │───▶│ Sync    │───▶ Server
+│ (cached SW) │    │ (forms,      │    │ Outbox  │
+│             │    │  photos)     │    │         │
+└─────────────┘    └──────────────┘    └─────────┘
+```
+
+- **Service Worker** (Workbox) caches app shell + static assets → app loads offline
+- **IndexedDB** (via `idb`/Dexie) stores form data, photos (Blobs), sync outbox queue
+- On submit: write to IndexedDB immediately → show "saved" → enqueue sync
+- Online: **Background Sync API** drains the outbox
+- **Conflict resolution:** server returns `409 Conflict` if modified since last sync → show diff and let user choose, or last-write-wins with timestamps
+- `navigator.onLine` + events update a React context for UI indicators
+- **Gotcha:** `navigator.onLine` has false positives — verify with lightweight ping
+
+</details>
+
+<details>
+<summary>🔗 Follow-up</summary>
+
+- Workbox strategies (StaleWhileRevalidate, NetworkFirst)
+- IndexedDB storage quota and `navigator.storage.persist()`
+- Encryption at rest for sensitive inspection data
+- CRDT-based sync for conflict-free merging
+
+</details>
+
+---
+
+## RE-H12 · State Sync Across Browser Tabs
+
+**Concept:** Cross-tab state synchronization
+
+<details>
+<summary>📋 Scenario</summary>
+
+User has app open in 3 tabs. They log out in tab 1. Tabs 2 and 3 still show the authenticated dashboard. User clicks "Delete account" in tab 2 → 401 error crashes the app (no handler).
+
+</details>
+
+**Ask:** Design cross-tab state synchronization for auth and beyond.
+
+<details>
+<summary>✅ Expected Signals</summary>
+
+**Auth sync:**
+- `BroadcastChannel` API: on logout, broadcast `{type: 'AUTH_LOGOUT'}`, all tabs listen and redirect to login
+
+**Token refresh:**
+- One tab refreshes the token, broadcasts new token → no race
+- Leader election via `navigator.locks.request`
+
+**Fallbacks:**
+- `storage` event on `localStorage` for browsers without BroadcastChannel
+- `visibilitychange` event — when tab becomes visible, validate session
+
+**Implementation:**
+```js
+function useCrossTabSync(channel, handler) { /* setup/teardown */ }
+```
+
+**Security:** 401 responses should be caught globally (Axios interceptor) and redirect to login, not crash
+
+</details>
+
+<details>
+<summary>🔗 Follow-up</summary>
+
+- `navigator.locks` API for leader election
+- Service Worker as centralized auth coordinator
+- `SharedWorker` for shared state across tabs
+- Session fixation risks with shared tokens
+
+</details>
+
+---
+
+## RE-H13 · Memory Leak Diagnosis
+
+**Concept:** Finding and fixing memory leaks in React apps
+
+<details>
+<summary>📋 Scenario</summary>
+
+Users report app becomes sluggish after 30 minutes. Task Manager: 80MB → 600MB. The app: single-page dashboard with auto-refreshing charts, notification feed via EventSource, route-based navigation.
+
+</details>
+
+**Ask:** Walk through your diagnosis process and name the three most likely leak sources.
+
+<details>
+<summary>✅ Expected Signals</summary>
+
+**Diagnosis:**
+Chrome DevTools → Memory → Heap Snapshot → navigate around → another snapshot → compare. Look for growing "Detached HTMLDivElement" count.
+
+**Three likely sources:**
+
+| # | Leak | Fix |
+|---|------|-----|
+| 1 | **EventSource/WebSocket** not closed in `useEffect` cleanup — holds closure over component scope | Close in cleanup |
+| 2 | **Chart library instances** not destroyed on unmount (Canvas contexts, internal registries) | `chart.destroy()` in cleanup |
+| 3 | **Closures** in `setInterval`/`setTimeout` without cleanup — captures stale component refs | `clearInterval` in cleanup |
+
+**3-snapshot technique:**
+Snapshot 1 → action → snapshot 2 → undo action → snapshot 3.  
+Objects in snapshot 2 but not 1 or 3 are leaked.
+
+</details>
+
+<details>
+<summary>🔗 Follow-up</summary>
+
+- `performance.measureUserAgentSpecificMemory()` for production monitoring
+- React DevTools Profiler for identifying components that never unmount
+- Chrome's "Record allocation timeline" for pinpointing allocation sites
+
+</details>
+
+---
+
+## RE-H14 · Design System Component Library
+
+**Concept:** Building a scalable component library for multiple product teams
+
+<details>
+<summary>📋 Scenario</summary>
+
+4 product teams, each with their own Button, Modal, Input. They look slightly different, have different accessibility levels, bug fixes aren't shared. Leadership wants a unified design system.
+
+</details>
+
+**Ask:** Design the architecture — build system, versioning, theming, and adoption strategy.
+
+<details>
+<summary>✅ Expected Signals</summary>
+
+**Build:**
+- Monorepo (Turborepo/Nx) with library as a package
+- Build with `tsup` or Rollup → ESM + CJS + TypeScript declarations
+- CSS: CSS Modules or `vanilla-extract` (not runtime CSS-in-JS)
+
+**Versioning:**
+- Semver with changesets (`@changesets/cli`)
+- Each PR generates a changeset, CI publishes
+
+**Theming:**
+- CSS custom properties (design tokens), overridable per product
+
+**Tree-shaking:**
+- Each component in its own entry point → unused components not bundled
+
+**Adoption:**
+- Don't force big-bang migration
+- Teams adopt component-by-component
+- Provide codemods for common prop changes
+
+**Accessibility:**
+- Bake ARIA patterns into the library (Modal manages focus trap, Button has type defaults)
+- Product teams can't skip it
+
+**Governance:** CODEOWNERS-based review for component API changes
+
+</details>
+
+<details>
+<summary>🔗 Follow-up</summary>
+
+- Storybook for visual testing and documentation
+- Chromatic for visual regression CI
+- `@testing-library` for behavioral component tests
+- Versioned Figma ↔ code token sync
+
+</details>
+
+---
+
+## RE-H15 · Testing Strategy — Integration vs Unit, MSW, Testing Library
+
+**Concept:** Right-sized testing strategy for a React app
+
+<details>
+<summary>📋 Scenario</summary>
+
+2,000 unit tests that mock everything. Coverage: 85%, but bugs still ship — mocks don't match real API responses, components break when composed, refactoring internals breaks 40 tests even though behavior is unchanged.
+
+</details>
+
+**Ask:** Redesign the testing strategy. What do you keep, what do you delete, what do you add?
+
+<details>
+<summary>✅ Expected Signals</summary>
+
+**Shift from:** testing implementation details  
+**Shift to:** testing user behavior
+
+| Layer | What | Ratio |
+|-------|------|-------|
+| **Unit** (~20%) | Pure utility functions, complex business logic, edge cases in formatters/parsers | Keep |
+| **Integration** (~70%) | Full page/feature, mock only network boundary with MSW (`setupServer`), assert on rendered output after user interactions | Add |
+| **E2E** (~10%) | Critical paths: login → dashboard → key action (Playwright) | Add |
+
+**Kill:** tests that assert on internal state or mock everything except the unit under test
+
+**MSW:** intercepts `fetch`/`xhr` at network level — components, hooks, state management, data fetching all run real code
+
+**Code smell:** mocking `useRouter` or `useContext` — render with the real provider and a test wrapper instead
+
+</details>
+
+<details>
+<summary>🔗 Follow-up</summary>
+
+- MSW 2.0 request handlers and network-level interception
+- `userEvent` vs `fireEvent` in Testing Library
+- Visual regression testing with Playwright screenshots
+- Test parallelization with Vitest
+
+</details>
+
+---
+
