@@ -351,3 +351,254 @@ App fine during the day (50 req/s). 3 AM batch job → `TimeoutError: QueuePool 
 
 ---
 
+## FA-M10 · The Validator That Nobody Expected
+
+**Concept:** Pydantic v2 `model_validator` and computed fields
+
+<details>
+<summary>📋 Scenario</summary>
+
+`CreateOrder` needs cross-field validation: if `payment_method == "credit_card"`, then `card_token` required. Dev puts the check in the endpoint → 6 endpoints with duplicated validation.
+
+</details>
+
+**Ask:** Move into the Pydantic model. How do `model_validator` and `field_validator` differ?
+
+<details>
+<summary>✅ Expected Signals</summary>
+
+| Validator | Scope | Receives |
+|-----------|-------|----------|
+| `@field_validator` | Single field | Field value |
+| `@model_validator(mode="after")` | Entire model | Fully-constructed instance |
+| `@model_validator(mode="before")` | Pre-processing | Raw input dict |
+
+```python
+@model_validator(mode="after")
+def check_payment(self):
+    if self.payment_method == "credit_card" and not self.card_token:
+        raise ValueError("card_token required for credit card")
+    return self
+```
+
+- `@computed_field` for derived values that appear in serialization
+
+</details>
+
+<details>
+<summary>🔗 Follow-up</summary>
+
+- `ConfigDict(str_strip_whitespace=True)` for auto-trimming
+- Custom JSON schema generation
+- `TypeAdapter` for validating non-model types
+
+</details>
+
+---
+
+## FA-M11 · The 500 That Showed a Stack Trace
+
+**Concept:** Custom exception handlers
+
+<details>
+<summary>📋 Scenario</summary>
+
+Pen-tester reports: full Python tracebacks in API responses, including file paths, library versions, and SQL queries. Different endpoints return errors in different formats.
+
+</details>
+
+**Ask:** Design a consistent, secure error handling layer.
+
+<details>
+<summary>✅ Expected Signals</summary>
+
+```python
+@app.exception_handler(Exception)
+async def generic_handler(request, exc):
+    logger.error("Unhandled", exc_info=exc, request_id=...)
+    return JSONResponse(
+        status_code=500,
+        content={"error": {"code": "INTERNAL_ERROR", "message": "Something went wrong"}}
+    )
+```
+
+- Custom exceptions (`TenantNotFoundError`) with specific handlers for business logic
+- Override `RequestValidationError` to match the same error shape
+- **Never** expose internal details in production — toggle with env flag for dev
+
+</details>
+
+<details>
+<summary>🔗 Follow-up</summary>
+
+- Sentry integration
+- Error codes enum for client consumption
+- Structured error logging with request context
+- `HTTPException` override
+
+</details>
+
+---
+
+## FA-M12 · The Test That Passed Only on Tuesdays
+
+**Concept:** Dependency overrides for testing
+
+<details>
+<summary>📋 Scenario</summary>
+
+Test for `/billing` depends on `get_current_time()` returning `datetime.now()`. Passes locally, fails in CI — different timezone, near midnight the date flips.
+
+</details>
+
+**Ask:** Make this test deterministic using FastAPI's dependency system.
+
+<details>
+<summary>✅ Expected Signals</summary>
+
+```python
+app.dependency_overrides[get_current_time] = lambda: datetime(2024, 6, 15, 12, 0, 0, tzinfo=UTC)
+```
+
+- Override in fixture, clean up with `app.dependency_overrides.clear()` in teardown
+- FastAPI-idiomatic: better than `unittest.mock.patch` because it works through the actual DI system
+- For complex cases: `freezegun` or `time-machine` library
+
+</details>
+
+<details>
+<summary>🔗 Follow-up</summary>
+
+- Overriding nested dependencies
+- Dependency override scope (per-test vs per-session)
+- Mocking external services (AI providers) via DI
+
+</details>
+
+---
+
+## FA-M13 · The Startup That Loaded Twice
+
+**Concept:** Lifespan events — startup and shutdown
+
+<details>
+<summary>📋 Scenario</summary>
+
+ML model initialized in startup event. `uvicorn --workers 4` → model loads 4 times → 16GB RAM. On shutdown, database connections aren't closed cleanly.
+
+</details>
+
+**Ask:** How do lifespan events work with multiple workers? How to handle expensive shared resources?
+
+<details>
+<summary>✅ Expected Signals</summary>
+
+```python
+@asynccontextmanager
+async def lifespan(app):
+    # Startup
+    app.state.model = load_model()
+    yield
+    # Shutdown
+    await close_db_engine()
+```
+
+- Each worker runs its own lifespan — model loads **per-worker**
+- For shared resources: load in parent process before fork (but beware non-fork-safe resources like DB connections)
+- Or: use a model server (Triton, TorchServe) that loads once
+
+</details>
+
+<details>
+<summary>🔗 Follow-up</summary>
+
+- `preload_app` in Gunicorn for shared memory
+- Lazy model loading (load on first request)
+- Health check that verifies model is loaded
+- Graceful shutdown with in-flight request draining
+
+</details>
+
+---
+
+## FA-M14 · The Monolith Router That Became Unmaintainable
+
+**Concept:** Sub-applications and API routers organization
+
+<details>
+<summary>📋 Scenario</summary>
+
+120 endpoints in a single `main.py` — 3000 lines. Routes for users, billing, AI, admin, webhooks interleaved. New route accidentally shadows an existing one.
+
+</details>
+
+**Ask:** Restructure using APIRouter and sub-applications.
+
+<details>
+<summary>✅ Expected Signals</summary>
+
+```python
+# users/router.py
+router = APIRouter(prefix="/api/v1/users", tags=["Users"])
+
+# main.py
+app.include_router(users_router)
+app.include_router(billing_router)
+
+# For truly independent subsystems:
+app.mount("/admin", admin_app)
+```
+
+- Prefix prevents path shadowing
+- Each module testable independently
+- Tags for OpenAPI grouping
+- Sub-applications get their own middleware and exception handlers
+
+</details>
+
+<details>
+<summary>🔗 Follow-up</summary>
+
+- API versioning (path prefix vs header)
+- Router-level dependencies
+- Shared vs per-router middleware
+- OpenAPI schema splitting for large APIs
+
+</details>
+
+---
+
+## FA-M15 · The Cache That Served Stale Prices
+
+**Concept:** Caching strategies — Redis integration
+
+<details>
+<summary>📋 Scenario</summary>
+
+`/products/{id}` cached in Redis with 10-minute TTL. Price update → customers see old price for up to 10 minutes. Reducing TTL to 10 seconds → Redis hammered at 1000 req/s, nearly matching DB load.
+
+</details>
+
+**Ask:** Design a caching strategy that balances freshness and load.
+
+<details>
+<summary>✅ Expected Signals</summary>
+
+- **Cache-aside with active invalidation:** on price update, `redis.delete(f"product:{id}")` → next request hits DB and repopulates
+- **Cache-stampede prevention:** locking — only one request rebuilds, others wait or get stale
+- **Stale-while-revalidate:** serve stale immediately, trigger background refresh
+- TTL-only caching is a tradeoff: either stale data or high DB load. Invalidation fixes both.
+
+</details>
+
+<details>
+<summary>🔗 Follow-up</summary>
+
+- Cache stampede / thundering herd (probabilistic early expiration)
+- Redis `SETNX` for cache locks
+- Cache warming on deployment
+- CDN caching for public endpoints
+
+</details>
+
+---
