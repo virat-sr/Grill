@@ -667,3 +667,151 @@ Objects in snapshot 2 but not 1 or 3 are leaked.
 
 ---
 
+## RE-H16 · AG Grid Custom Cell Editors Break React State Flow
+
+**Concept:** AG Grid custom cell editors with React — managing state boundary between AG Grid and React
+
+<details>
+<summary>📋 Scenario</summary>
+
+A team builds a custom AG Grid cell editor as a React component for a "Tags" column — a multi-select dropdown. The editor opens, the user selects tags, but: (1) the value isn't saved when clicking outside the cell, (2) the editor doesn't close on `Enter`, and (3) when the grid data is updated from an API refresh, the editor's state goes stale — it shows options that no longer exist.
+
+</details>
+
+**Ask:** How does AG Grid's cell editor lifecycle interact with React, and how do you fix all three issues?
+
+<details>
+<summary>✅ Expected Signals</summary>
+
+- AG Grid cell editors must implement `getValue()` to return the final value when editing stops — React state alone isn't enough, AG Grid calls this imperatively
+- Use `forwardRef` + `useImperativeHandle` to expose `getValue()`, `isCancelAfterEnd()`, and `isPopup()` to AG Grid
+- **Issue 1:** implement `isCancelAfterEnd()` returning `false` and ensure `getValue()` returns current state on blur. Configure `stopEditingWhenCellsLoseFocus: true`
+- **Issue 2:** listen for keyboard events in the editor, call `api.stopEditing()` on Enter
+- **Issue 3:** editor should read available options from `params.context` (which stays current) or from a callback, not from stale props captured at editor mount
+- Knows the tension: AG Grid manages editor lifecycle imperatively, React manages state declaratively — `useImperativeHandle` is the bridge
+
+</details>
+
+<details>
+<summary>🔗 Follow-up</summary>
+
+- `cellEditorPopup: true` for overlay editors
+- AG Grid React Cell Editor lifecycle (`init`, `afterGuiAttached`, `getValue`, `destroy`)
+- Testing custom cell editors with Playwright
+- `suppressKeyboardEvent` for custom keyboard handling in cells
+
+</details>
+
+---
+
+## RE-H17 · AG Grid Server-Side Row Model Breaks Grouping and Aggregation
+
+**Concept:** AG Grid Enterprise — server-side grouping, pivoting, and aggregation
+
+<details>
+<summary>📋 Scenario</summary>
+
+A financial reporting tool uses AG Grid with Server-Side Row Model. Product wants: group by department, then by quarter, with sum aggregation on revenue. The team implements grouping client-side — but with 2M rows, the browser freezes. Moving to server-side grouping, the expand/collapse behavior is broken: expanding a group refetches the wrong rows, and aggregated totals don't update when filters change.
+
+</details>
+
+**Ask:** Design the server-side grouping architecture. How does the AG Grid group/aggregate request flow work?
+
+<details>
+<summary>✅ Expected Signals</summary>
+
+- Server-Side Row Model sends `rowGroupCols`, `groupKeys`, `valueCols`, and `pivotCols` in the `getRows` request
+- Server must implement: when `groupKeys` is empty → return top-level group rows with aggregates. When `groupKeys = ["Engineering"]` → return child rows or sub-groups for that department
+- SQL: `GROUP BY department` with `SUM(revenue)` for top level, then `GROUP BY quarter WHERE department = 'Engineering'` for expanded groups
+- **Aggregate updates on filter:** server must re-aggregate when `filterModel` changes — can't cache aggregates independently
+- `isServerSideGroup` and `getServerSideGroupKey` callbacks tell AG Grid which rows are expandable
+- **Performance:** use `cacheBlockSize` and `maxBlocksInCache` to avoid memory explosion on deep expand
+
+</details>
+
+<details>
+<summary>🔗 Follow-up</summary>
+
+- Pivot mode with server-side data
+- Partial store vs full store in Server-Side Row Model
+- Pre-computed aggregate tables for dashboard-speed grouping
+- AG Grid + OLAP databases (ClickHouse, DuckDB) for real-time aggregation
+
+</details>
+
+---
+
+## RE-H18 · AG Grid Selection State Desyncs After Real-Time Updates
+
+**Concept:** AG Grid row selection with real-time data streaming
+
+<details>
+<summary>📋 Scenario</summary>
+
+A trading dashboard uses AG Grid with WebSocket updates. Users select rows to bulk-approve trades. A WebSocket update triggers `applyTransaction` to update prices. After the update, some selected rows become deselected, and rows that were scrolled out of view lose their selection entirely. Users bulk-approve the wrong trades.
+
+</details>
+
+**Ask:** Why does selection state break on data updates, and how do you maintain it across real-time changes?
+
+<details>
+<summary>✅ Expected Signals</summary>
+
+- If `getRowId` isn't set, AG Grid uses row index as identity — data updates shift indexes and break selection
+- **Fix 1:** always set `getRowId: (params) => params.data.tradeId` for stable identity
+- **Fix 2:** use `applyTransaction({ update: [...] })` instead of replacing `rowData` — AG Grid preserves selection for updated rows
+- **Fix 3:** for removes, deselect removed rows first to avoid stale selection state
+- `suppressRowClickSelection: true` + checkbox column to prevent accidental deselection from data update clicks
+- For server-side model: selection state is managed separately — use `serverSideSelectionState` and `api.getServerSideSelectionState()` to track selected IDs independently of loaded blocks
+
+</details>
+
+<details>
+<summary>🔗 Follow-up</summary>
+
+- `rangeSelection` for Excel-like behavior
+- Group selection (select a group → select all children)
+- Selection with pagination (remembering selections across pages)
+- Flashing cells on update (`enableCellChangeFlash`) for visual feedback without breaking selection
+
+</details>
+
+---
+
+## RE-H19 · AG Grid Custom Column Set Needs Runtime Configuration
+
+**Concept:** AG Grid dynamic column definitions with runtime schema
+
+<details>
+<summary>📋 Scenario</summary>
+
+A data explorer tool where users can query any database table. The columns aren't known at build time — they come from the API response schema. The team hardcodes column definitions and adds a new one for each table, resulting in 50 column definition files. Product wants: "show any table with auto-generated columns, plus let users pin, hide, and reorder columns."
+
+</details>
+
+**Ask:** How do you generate AG Grid column definitions dynamically from API schema, with user customization?
+
+<details>
+<summary>✅ Expected Signals</summary>
+
+- Generate `colDefs` from API response schema: map field names to `{ field, headerName, type, filter }` based on data types
+- Auto-detect column types: `number` → right-align + `agNumberColumnFilter`, `date` → `agDateColumnFilter`, `string` → `agTextColumnFilter`
+- For user customization: `onColumnMoved`, `onColumnVisible`, `onColumnPinned` events → save to user preferences
+- Merge user prefs on top of auto-generated defs: `savedColumns.map(saved => ({ ...autoGenerated[saved.colId], ...saved }))`
+- **Gotcha:** updating `columnDefs` prop triggers a full column rebuild — use `gridApi.setColumnDefs()` or `gridApi.applyColumnState()` for incremental changes
+- `defaultColDef` for shared settings (sortable, resizable, filter) so individual defs stay minimal
+
+</details>
+
+<details>
+<summary>🔗 Follow-up</summary>
+
+- Column types system (`columnTypes` for reusable configurations)
+- Auto-size columns to content (`gridApi.autoSizeAllColumns()`)
+- Column menu customization (adding export/chart options)
+- AG Grid + GraphQL for schema-driven data exploration
+
+</details>
+
+---
+
