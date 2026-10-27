@@ -232,3 +232,203 @@ SIGTERM during rolling deploy. 15 LLM requests in-flight (10-30s each). Uvicorn 
 
 ---
 
+## FA-H7 · Search Returns "Q3 Hiring" Instead of "Q3 Revenue"
+
+**Concept:** RAG pipeline with embedding search optimization
+
+<details>
+<summary>📋 Scenario</summary>
+
+pgvector semantic search. Users search "Q3 revenue figures" → get "Q3 hiring plan" (cosine-similar). Increasing `top_k` from 5 to 20 kills precision — 15/20 irrelevant. LLM context polluted.
+
+</details>
+
+**Ask:** How do you improve retrieval precision without overhauling the stack?
+
+<details>
+<summary>✅ Expected Signals</summary>
+
+| Technique | How |
+|-----------|-----|
+| **Hybrid search** | BM25 + vector cosine via Reciprocal Rank Fusion (RRF) |
+| **Metadata pre-filtering** | Filter by `doc_type`, `date_range`, `department` BEFORE vector search |
+| **Re-ranking** | Cross-encoder model on top-K results to re-score |
+| **Better chunking** | Smaller chunks with overlap (200 tokens, 50 overlap) |
+| **Query expansion** | Rewrite user query with synonyms before embedding |
+
+</details>
+
+<details>
+<summary>🔗 Follow-up</summary>
+
+- HNSW `ef_search` tuning in pgvector
+- Hybrid search with `ts_rank` + `<=>` in a single Postgres query
+- Cohere Rerank vs cross-encoder
+- Matryoshka embeddings for dimension reduction
+- RAGAS evaluation metrics
+
+</details>
+
+---
+
+## FA-H8 · GPT-4 Goes Down, Pro Users Get 500s
+
+**Concept:** Multi-model routing with fallback chains
+
+<details>
+<summary>📋 Scenario</summary>
+
+Three tiers: free (GPT-3.5), pro (GPT-4), enterprise (fine-tuned + GPT-4). 90-minute GPT-4 outage → pro users get 500s. Manual config switch takes 20 minutes.
+
+</details>
+
+**Ask:** Design automatic routing + fallback with sub-minute failover.
+
+<details>
+<summary>✅ Expected Signals</summary>
+
+**Per-tier fallback chains** (config service or feature flag, not code deploy):
+- Enterprise → `[fine-tuned, gpt-4, gpt-4-turbo]`
+- Pro → `[gpt-4, gpt-3.5-turbo]`
+- Free → `[gpt-3.5-turbo]`
+
+**Circuit breaker per model:** N consecutive failures or error rate > threshold → mark `open`, try next in chain
+
+**Health probes:** lightweight `max_tokens=1` test call every 30s per model
+
+- `x-model-used` response header for transparency
+- Fallback responses flagged in DB for quality review
+- Rollback = flip the flag, not a code deploy
+
+</details>
+
+<details>
+<summary>🔗 Follow-up</summary>
+
+- Latency-based routing
+- Cost-aware routing (simple queries → cheaper model)
+- Prompt adaptation per model
+- Canary deployment for new model versions
+
+</details>
+
+---
+
+## FA-H9 · Nobody Noticed the AI Got Worse for 3 Weeks
+
+**Concept:** Online AI quality evaluation pipeline
+
+<details>
+<summary>📋 Scenario</summary>
+
+AI customer support shipped with great accuracy. After 2 months, CSAT drops 15%. LLM provider silently updated model version. No quality monitoring — only uptime and latency dashboards.
+
+</details>
+
+**Ask:** Design an online evaluation system that catches regressions within hours.
+
+<details>
+<summary>✅ Expected Signals</summary>
+
+| Signal | Method |
+|--------|--------|
+| **Golden test set** (50-100 Q&A pairs) | Evaluated daily against production endpoint |
+| **Automated metrics** | Answer relevance (LLM-as-judge), factual consistency (NLI), latency, refusal rate, token usage |
+| **User signals** | Thumbs up/down ratio, copy-to-clipboard rate, follow-up question rate |
+| **Alerting** | Rolling 24h average crosses threshold → PagerDuty |
+| **Shadow evaluation** | Test new prompt versions against golden set before deploy |
+
+- Pin model versions where possible (`gpt-4-0613` not `gpt-4`)
+
+</details>
+
+<details>
+<summary>🔗 Follow-up</summary>
+
+- LLM-as-judge calibration and bias
+- Inter-annotator agreement for golden sets
+- Prompt regression test suite in CI
+- A/B testing framework for prompts
+
+</details>
+
+---
+
+## FA-H10 · Two AI Agents Write to the Same Scratchpad
+
+**Concept:** Concurrent AI agents with shared state coordination
+
+<details>
+<summary>📋 Scenario</summary>
+
+3 agents in parallel via `asyncio.gather`: web search, internal docs, SQL analysis. They write to a shared dict. Two agents update the same key → one result silently overwritten. Final answer misses SQL analysis.
+
+</details>
+
+**Ask:** Design coordination that eliminates lost updates without serializing all agents.
+
+<details>
+<summary>✅ Expected Signals</summary>
+
+- **No shared mutable state.** Each agent gets read-only context, writes to its own `asyncio.Queue`
+- **Coordinator** reads from all queues, merges results, resolves conflicts
+- **Alternative:** event-sourcing — each agent appends events, coordinator replays in order
+- If shared state truly needed: optimistic concurrency with version numbers, or Redis `WATCH/MULTI`
+- Per-agent timeout with partial results accepted — don't let one slow agent block
+
+</details>
+
+<details>
+<summary>🔗 Follow-up</summary>
+
+- Agent orchestration frameworks (LangGraph, CrewAI)
+- Consensus when agents disagree
+- Cancellation propagation (one finds answer → cancel others)
+- Token/cost budgets per agent
+
+</details>
+
+---
+
+## FA-H11 · Orphaned Orders from Failed LLM Calls
+
+**Concept:** Database transaction boundaries with external API calls
+
+<details>
+<summary>📋 Scenario</summary>
+
+Endpoint: (1) start transaction → (2) insert Order → (3) call LLM (5s) → (4) save message → (5) commit. LLM call holds DB connection → pool exhausts. LLM fails → transaction rolls back but Stripe already charged. LLM succeeds but commit fails → user gets message, no order.
+
+</details>
+
+**Ask:** Restructure so external calls don't hold DB connections or leave inconsistent state.
+
+<details>
+<summary>✅ Expected Signals</summary>
+
+**Never hold a DB transaction open across an external call.**
+
+| Phase | Action | Transaction? |
+|-------|--------|-------------|
+| 1 | Insert Order with `status=pending`, commit | ✅ |
+| 2 | Call LLM | ❌ |
+| 3 | Save message, update to `confirmed`, commit | ✅ |
+
+- Phase 2 fails → Order stays `pending`, sweeper marks stale as `failed` + refund
+- Phase 3 fails → retry DB write (LLM result in memory)
+- **Alternative:** transactional outbox — write event in Phase 1's transaction, worker processes async
+
+</details>
+
+<details>
+<summary>🔗 Follow-up</summary>
+
+- Saga pattern for multi-step workflows
+- Outbox pattern with CDC (Debezium)
+- Compensation vs rollback
+- Exactly-once illusion with idempotent consumers
+
+</details>
+
+---
+
