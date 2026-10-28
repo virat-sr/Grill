@@ -432,3 +432,81 @@ Endpoint: (1) start transaction → (2) insert Order → (3) call LLM (5s) → (
 
 ---
 
+## FA-H12 · Events Lost Between Services
+
+**Concept:** Event-driven architecture (message queues, outbox pattern)
+
+<details>
+<summary>📋 Scenario</summary>
+
+Ingestion → Processing → Notification via Redis Pub/Sub. Processing service restarts → all messages during downtime lost. Users upload documents but never get notified.
+
+</details>
+
+**Ask:** How do you make the event pipeline reliable?
+
+<details>
+<summary>✅ Expected Signals</summary>
+
+Redis Pub/Sub is **fire-and-forget** — no persistence if no subscriber.
+
+| Option | How |
+|--------|-----|
+| **Redis Streams** | `XADD/XREADGROUP` — persistent, consumer groups, acknowledgment, replay |
+| **Transactional outbox** | Write events to `outbox` table in same DB transaction, poller/CDC publishes |
+| **Durable broker** | RabbitMQ or SQS with dead-letter handling |
+
+- Consume in background task (`asyncio.create_task`) started in lifespan handler
+- Graceful shutdown drains the consumer
+
+</details>
+
+<details>
+<summary>🔗 Follow-up</summary>
+
+- Redis Streams vs Kafka vs SQS for small teams
+- Exactly-once vs at-least-once delivery
+- Dead-letter queues for poison messages
+- Event schema evolution
+
+</details>
+
+---
+
+## FA-H13 · "What Request Caused That Error?"
+
+**Concept:** Custom middleware for distributed request tracing (OpenTelemetry)
+
+<details>
+<summary>📋 Scenario</summary>
+
+User reports "AI request returned gibberish." Logs show generic 500. Can't find which LLM call, what prompt, which model, or latency. Request traversed 3 services. No correlation.
+
+</details>
+
+**Ask:** Design the observability stack for a FastAPI AI backend.
+
+<details>
+<summary>✅ Expected Signals</summary>
+
+- **OpenTelemetry** auto-instrumentation for FastAPI → `trace_id` + `span_id` per request
+- Custom spans for: DB query, embedding generation, LLM call (with model name, token count, latency as attributes)
+- Middleware injects `X-Request-Id` / `trace_id` into response headers and structured logs
+- Traces exported to Jaeger/Tempo/Datadog
+- **Sensitive data redaction:** don't log full prompts — log a hash or truncated version
+- Alert on span duration anomalies (LLM call > 30s)
+
+</details>
+
+<details>
+<summary>🔗 Follow-up</summary>
+
+- Trace sampling (head-based vs tail-based)
+- Cost of full-fidelity tracing at scale
+- Context propagation across async boundaries
+- Prometheus metrics from spans
+
+</details>
+
+---
+
