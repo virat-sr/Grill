@@ -6,19 +6,27 @@ Scenario-based interview questions graded by difficulty. Each question tests a s
 
 ```
 ├── frontend/
-│   ├── javascript/          # JS/TS core language questions
-│   │   ├── easy.md          # 15 questions — fundamentals applied in scenarios
-│   │   ├── medium.md        # 15 questions — async, patterns, edge cases
-│   │   └── hard.md          # 15 questions — internals, perf, architecture
-│   └── react/               # React ecosystem questions
-│       ├── easy.md          # 15 questions — hooks, state, component basics
-│       ├── medium.md        # 15 questions — perf, patterns, data flow
-│       └── hard.md          # 15 questions — architecture, streaming, a11y
-├── backend/                 # (coming next — Python/FastAPI/AI)
-│   ├── python/
-│   └── fastapi-ai/
+│   ├── javascript/          # JS/TS core language (90 questions)
+│   │   ├── easy.md          # 15 — closures, hoisting, coercion, spread, typeof
+│   │   ├── medium.md        # 15 — promises, async/await, Proxy, generators, TS generics
+│   │   └── hard.md          # 15 — event loop internals, V8 deopt, memory leaks, tree-shaking
+│   └── react/               # React ecosystem (90 questions)
+│       ├── easy.md          # 15 — hooks, state, keys, controlled inputs, error boundaries
+│       ├── medium.md        # 15 — perf, context, code splitting, optimistic UI, auth flow
+│       └── hard.md          # 15 — Fiber, SSR streaming, CRDTs, micro-frontends, a11y
+├── backend/
+│   ├── python/              # Python core language (90 questions)
+│   │   ├── easy.md          # 15 — mutable defaults, GIL, decorators, context managers
+│   │   ├── medium.md        # 15 — asyncio, metaclasses, descriptors, multiprocessing
+│   │   └── hard.md          # 15 — CPython bytecode, memory profiling, C3 MRO, pickle RCE
+│   └── fastapi/             # FastAPI + AI backend (90 questions)
+│       ├── easy.md          # 15 — routing, Pydantic, Depends, CORS, async vs sync handlers
+│       ├── medium.md        # 15 — SQLAlchemy async, JWT auth, WebSocket, SSE, testing
+│       └── hard.md          # 15 — LLM streaming, multi-tenant RLS, model routing, prompt injection
 └── README.md
 ```
+
+**Total: 180 scenario-based questions** (45 easy + 45 medium + 45 hard)
 
 ## Question Format
 
@@ -44,3 +52,5 @@ Each question includes:
 
 - [sudheerj/javascript-interview-questions](https://github.com/sudheerj/javascript-interview-questions) (518 questions)
 - [sudheerj/reactjs-interview-questions](https://github.com/sudheerj/reactjs-interview-questions) (356 questions)
+- [touheedk/fastapi-interview-questions-and-answers-2026](https://github.com/touheedk/fastapi-interview-questions-and-answers-2026) (344 questions)
+- [habeebputhiyakath/Python interview gist](https://gist.github.com/habeebputhiyakath/affa5ff6813e2b06e8d1b25a50121246)
