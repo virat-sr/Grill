@@ -815,3 +815,197 @@ A data explorer tool where users can query any database table. The columns aren'
 
 ---
 
+## RE-H20 · AG Grid With 100 Columns Has Horizontal Scroll Jank
+
+**Concept:** AG Grid column virtualization and performance with wide datasets
+
+<details>
+<summary>📋 Scenario</summary>
+
+A data analytics grid has 150 columns. Vertical scrolling is smooth (row virtualization works), but horizontal scrolling stutters badly. Profiling shows all 150 columns are rendered in the DOM even though only ~10 are visible. Each column has a complex header component with sorting indicators, filter icons, and a context menu.
+
+</details>
+
+**Ask:** Why isn't column virtualization working, and how do you fix horizontal performance?
+
+<details>
+<summary>✅ Expected Signals</summary>
+
+- AG Grid virtualizes columns by default, but pinned columns and `suppressColumnVirtualisation: true` disable it
+- **Check:** are columns pinned? Pinned columns aren't virtualized — limit pinned to 2-3 max
+- Complex header components: use `headerComponent` as lightweight HTML, not full React components. Or memoize heavily
+- Enable `suppressColumnMoveAnimation: true` and `suppressAnimationFrame: false`
+- `columnDefs` changes replace all columns — if `columnDefs` reference changes on every render (new array), AG Grid rebuilds all column DOM
+- **Fix:** memoize `columnDefs` with `useMemo`, update individual columns via `gridApi.applyColumnState()`
+- For extreme cases: consider grouped columns with expandable sections, loading detail columns on demand
+
+</details>
+
+<details>
+<summary>🔗 Follow-up</summary>
+
+- Column groups for logical organization of wide datasets
+- Lazy column loading (fetch column data only when scrolled into view)
+- AG Grid `alignedGrids` for synchronized horizontal scrolling across related grids
+- Exporting 150-column data to Excel performance
+
+</details>
+
+---
+
+## RE-H21 · React Hook Form Wizard With 5 Steps Loses Data on Back Navigation
+
+**Concept:** React Hook Form multi-step form architecture
+
+<details>
+<summary>📋 Scenario</summary>
+
+A 5-step form wizard where each step is a separate component. When the user goes from step 3 back to step 1, all step 1 fields are empty — the form state was lost because each step unmounts and re-mounts its own `useForm`. Additionally, validation on the final step doesn't catch errors from previous steps that were modified.
+
+</details>
+
+**Ask:** How do you architect a multi-step form that preserves data across steps and validates holistically?
+
+<details>
+<summary>✅ Expected Signals</summary>
+
+- **Single `useForm` at the wizard level**, not per step — form state persists across step navigation
+- Pass `control`, `register`, and `formState` down to step components via props or Context
+- Each step renders a subset of fields — `register("step2.address")` with namespaced fields
+- Use `trigger(["step1.name", "step1.email"])` to validate specific steps before allowing forward navigation
+- `handleSubmit` on the final step validates the entire form
+- `useFormContext()` in child steps to access the shared form without prop drilling
+- **Gotcha:** `shouldUnregister: false` (default) keeps values for unmounted fields. If `shouldUnregister: true`, fields lose values when steps unmount.
+
+</details>
+
+<details>
+<summary>🔗 Follow-up</summary>
+
+- Zod `z.discriminatedUnion` for step-specific schemas with shared validation
+- `useWatch` for conditional steps (skip step 3 if checkbox is off)
+- Form persistence to localStorage for resume-later flows
+- Progress indicator driven by `formState.dirtyFields`
+
+</details>
+
+---
+
+## RE-H22 · React Hook Form With 500 Fields Causes Input Lag
+
+**Concept:** React Hook Form performance at scale — minimizing re-renders
+
+<details>
+<summary>📋 Scenario</summary>
+
+A complex configuration form has 500 fields across nested sections. Every keystroke in any field causes a 200ms delay. React Profiler shows the entire form re-renders on each change because `formState.errors` is watched at the top level, and `useWatch` is used to show a live preview of the entire form.
+
+</details>
+
+**Ask:** How do you make a 500-field form performant with React Hook Form?
+
+<details>
+<summary>✅ Expected Signals</summary>
+
+- React Hook Form is performant by default because `register` uses **uncontrolled** inputs — but `useWatch` and `formState` subscriptions trigger re-renders
+- **Fix 1:** don't destructure `formState` at the top — use `useFormState` in the component that actually needs it (error display, submit button disabled state)
+- **Fix 2:** replace global `useWatch()` with scoped `useWatch({ name: "section1" })` — subscribe to only the section being previewed
+- **Fix 3:** split into sub-forms with `useFormContext` — each section is a memoized component that only re-renders when its own fields change
+- **Fix 4:** for the live preview, use `watch` callback form with `useRef` to avoid re-renders: `const subscription = watch((data) => previewRef.current = data)`
+- `shouldDirtyCheck: false` and `shouldTouch: false` on `register` to skip unnecessary tracking for read-mostly fields
+
+</details>
+
+<details>
+<summary>🔗 Follow-up</summary>
+
+- React Hook Form `DevTools` for identifying re-render sources
+- Virtualized form sections (render only visible fields)
+- `useForm({ values })` for server-driven form values without re-renders
+- Comparing RHF performance vs Formik at scale
+
+</details>
+
+---
+
+## RE-H23 · React Hook Form Needs to Submit to Multiple APIs with Different Schemas
+
+**Concept:** React Hook Form `transform` and submission to heterogeneous endpoints
+
+<details>
+<summary>📋 Scenario</summary>
+
+A single form collects user profile data: personal info, billing address, and notification preferences. On submit, three different APIs need to be called — each expects a different payload shape. The form's flat field structure doesn't match any of them. Dev duplicates the mapping logic in `onSubmit`, and when a field is added, only 2 of 3 APIs get updated.
+
+</details>
+
+**Ask:** How do you structure form data transformation for multiple API consumers?
+
+<details>
+<summary>✅ Expected Signals</summary>
+
+- **Don't** map in `onSubmit` — define transform functions per API, co-located with their schemas:
+  ```ts
+  const toProfileAPI = (data: FormValues) => ({
+    name: data.firstName + ' ' + data.lastName,
+    email: data.email,
+  });
+  const toBillingAPI = (data: FormValues) => ({
+    address: { line1: data.street, city: data.city, zip: data.zip },
+  });
+  ```
+- Zod schemas for each API payload with `.transform()` — validates AND transforms in one step
+- Submit flow: `handleSubmit` gets form data → `Promise.allSettled([profileAPI(toProfile(data)), billingAPI(toBilling(data)), ...])`
+- Partial failures: show per-API error state, allow retry of failed ones only
+- **Type safety:** Zod `input` type (form shape) vs `output` type (API shape) catches mismatches at compile time
+
+</details>
+
+<details>
+<summary>🔗 Follow-up</summary>
+
+- `useFormState({ isSubmitting })` for submit button loading
+- Optimistic rollback when one of multiple API calls fails
+- Zod `z.preprocess` for input normalization (trim strings, parse dates)
+- BFF (Backend for Frontend) pattern to consolidate API calls server-side
+
+</details>
+
+---
+
+## RE-H24 · SSE Reconnection Storm Crashes the Server
+
+**Concept:** SSE at scale — connection management and thundering herd
+
+<details>
+<summary>📋 Scenario</summary>
+
+Dashboard serves 10,000 concurrent SSE connections. During a 30-second server restart, all 10K clients disconnect. When the server comes back, all 10K clients reconnect simultaneously (EventSource auto-reconnect). The thundering herd exhausts the connection pool and crashes the server again. The cycle repeats.
+
+</details>
+
+**Ask:** How do you prevent reconnection storms and manage SSE at scale?
+
+<details>
+<summary>✅ Expected Signals</summary>
+
+- **Server-side `retry:` field** with jitter: send `retry: 5000` base, but each client gets a randomized value (e.g., `retry: ${3000 + Math.random() * 7000}`) — spreads reconnections over a window
+- **Connection admission control:** middleware that counts active SSE connections and returns `503 Retry-After: N` when at capacity, preventing overload
+- **Graceful shutdown:** before restarting, send a custom `event: reconnect-later` with a staggered delay, then close connections server-side — clients reconnect at different times
+- **Architecture:** don't serve SSE from the application server — use a dedicated SSE gateway (Nginx `nchan`, Mercure, or a Redis-backed fan-out service) that scales independently
+- Load balancer health checks should count SSE connections toward the pod's load score
+
+</details>
+
+<details>
+<summary>🔗 Follow-up</summary>
+
+- Nginx `nchan` or Mercure for SSE fan-out
+- HTTP/2 multiplexing reducing SSE connection overhead
+- SSE connection pooling per user (one SSE, multiple event types)
+- Monitoring SSE connection counts per pod with Prometheus
+
+</details>
+
+---
+
