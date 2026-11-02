@@ -1009,3 +1009,90 @@ Dashboard serves 10,000 concurrent SSE connections. During a 30-second server re
 
 ---
 
+## RE-H25 · SSE Message Ordering Breaks Optimistic UI
+
+**Concept:** SSE event ordering guarantees and eventual consistency
+
+<details>
+<summary>📋 Scenario</summary>
+
+A collaborative task board uses SSE for real-time updates. User A moves a task from "Todo" to "Done". The optimistic UI shows the move immediately. The SSE stream then delivers two events out of order: first a stale "task updated in Todo" event (from a concurrent edit by User B), then the "task moved to Done" event. The UI flickers: Done → Todo → Done. Users report "tasks jumping around."
+
+</details>
+
+**Ask:** How do you handle out-of-order SSE events without breaking optimistic UI?
+
+<details>
+<summary>✅ Expected Signals</summary>
+
+- Assign monotonically increasing **version numbers** (or vector clocks) to each entity
+- Client tracks `lastSeenVersion[entityId]` — ignore SSE events with version ≤ last seen
+- Optimistic updates set a "pending" flag + expected version — SSE events with lower version are dropped while pending
+- When the confirming SSE event arrives (matching or higher version), clear the pending flag
+- If a conflicting event arrives with a **higher** version than expected → the optimistic update was wrong, roll back to the SSE state
+- Use `event.lastEventId` to detect gaps (missed events) and trigger a full refetch
+- **Architecture:** server should deliver events with `{entityId, version, data}` format, never bare data
+
+</details>
+
+<details>
+<summary>🔗 Follow-up</summary>
+
+- CRDTs for conflict-free collaborative state (more robust than versioning)
+- Lamport clocks vs vector clocks for distributed ordering
+- Debouncing optimistic UI rollback to prevent flicker
+- Event sourcing on the client for undo/redo with SSE
+
+</details>
+
+---
+
+## RE-H26 · SSE Authentication Token Expires Mid-Stream
+
+**Concept:** SSE authentication and token refresh for long-lived connections
+
+<details>
+<summary>📋 Scenario</summary>
+
+Dashboard uses SSE for live metrics. JWT access token expires after 15 minutes. The SSE connection stays open (server doesn't check token after initial handshake). After token expiry, if the connection drops and EventSource auto-reconnects, the server rejects the stale token with 401. The client enters a reconnect-reject loop — no events, no error shown to the user.
+
+</details>
+
+**Ask:** Design SSE authentication that handles token expiry for long-lived connections.
+
+<details>
+<summary>✅ Expected Signals</summary>
+
+- **Don't use `EventSource` directly** — it doesn't support custom headers. Use `fetch` with `ReadableStream` for SSE, allowing you to set `Authorization` headers
+- Or: pass token as a query param (`/stream?token=...`) but rotate it
+- **Server-side:** periodically validate the session (every N minutes or on each event), not just on connect. Send `event: auth-required` when token is stale
+- **Client-side:** intercept `auth-required` event → close the stream → refresh the token → reconnect with new token
+- For `EventSource`: use cookie-based auth (auto-sent on reconnect), with a separate token refresh endpoint
+- **Alternative:** server sends a short-lived session ticket on connect, stored in an in-memory map — connection is validated against the ticket, not the JWT
+
+```js
+function createAuthenticatedSSE(url, getToken) {
+  const connect = async () => {
+    const token = await getToken(); // Refreshes if expired
+    const response = await fetch(url, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    return response.body.getReader();
+  };
+  // Parse SSE format from ReadableStream...
+}
+```
+
+</details>
+
+<details>
+<summary>🔗 Follow-up</summary>
+
+- `fetch` + `ReadableStream` SSE parsing (handling `data:`, `event:`, `id:` fields manually)
+- `AbortController` for cancelling the fetch-based SSE on unmount
+- Server-side connection registry for force-disconnect on logout
+- Comparison: SSE auth patterns vs WebSocket auth patterns
+
+</details>
+
+---
