@@ -192,3 +192,176 @@ After timeout, the goroutine is stuck trying to send on `ch`. Thousands of leake
 
 ---
 
+## GO-E5 · The Interface That Was Never Nil
+
+**Concept:** Interface nil gotcha — nil interface vs nil concrete value
+
+<details>
+<summary>📋 Scenario</summary>
+
+```go
+func getError() error {
+    var err *MyError = nil
+    return err
+}
+
+if getError() != nil {
+    fmt.Println("got an error!") // This prints! But err is nil?!
+}
+```
+
+</details>
+
+**Ask:** Why is `getError() != nil` true even though the underlying pointer is nil?
+
+<details>
+<summary>✅ Expected Signals</summary>
+
+- An interface value has two components: **(type, value)**
+- `var err *MyError = nil` → type=`*MyError`, value=`nil`
+- When returned as `error`, the interface is `(*MyError, nil)` — **not** a nil interface
+- A nil interface is `(nil, nil)` — both type and value must be nil
+- **Fix:** return `nil` directly: `return nil`, not a typed nil variable
+- Knows this is one of Go's most notorious footguns
+
+</details>
+
+<details>
+<summary>🔗 Follow-up</summary>
+
+- `reflect.ValueOf(err).IsNil()` for checking nil concrete values
+- Why this design exists (interface satisfaction at compile time)
+- Linters that catch this pattern
+
+</details>
+
+---
+
+## GO-E6 · The Loop Variable Captured by Goroutines
+
+**Concept:** Loop variable capture in closures
+
+<details>
+<summary>📋 Scenario</summary>
+
+```go
+for _, url := range urls {
+    go func() {
+        fetch(url) // All goroutines fetch the LAST url!
+    }()
+}
+```
+
+</details>
+
+**Ask:** Why do all goroutines use the last URL? How do you fix it?
+
+<details>
+<summary>✅ Expected Signals</summary>
+
+- The closure captures the **variable** `url`, not its current value — by the time the goroutine runs, the loop has finished and `url` holds the last value
+- **Fix 1:** pass as argument: `go func(u string) { fetch(u) }(url)`
+- **Fix 2:** in Go 1.22+, loop variables are per-iteration by default (`GOEXPERIMENT=loopvar` in 1.21) — this is now fixed in the language
+- Knows this was Go's most common concurrency bug for 10+ years
+
+</details>
+
+<details>
+<summary>🔗 Follow-up</summary>
+
+- Go 1.22 loop variable semantic change
+- `go vet` `loopclosure` checker
+- Same issue with `defer` in loops
+
+</details>
+
+---
+
+## GO-E7 · The Error That Was Ignored
+
+**Concept:** Error handling — the `if err != nil` pattern
+
+<details>
+<summary>📋 Scenario</summary>
+
+```go
+json.Unmarshal(data, &config)  // Error return ignored!
+startServer(config)             // Runs with zero-value config → silent corruption
+```
+
+A production incident: config file is malformed JSON, but the service starts with default zero values and silently serves wrong data.
+
+</details>
+
+**Ask:** Why is Go's error handling verbose, and what patterns reduce the noise without hiding errors?
+
+<details>
+<summary>✅ Expected Signals</summary>
+
+- Go forces explicit error handling — no exceptions that silently propagate
+- Must check: `if err := json.Unmarshal(data, &config); err != nil { return err }`
+- `errcheck` linter catches unchecked errors
+- Noise reduction: `errors.Join()` for aggregating, helper functions for repetitive patterns, `%w` for wrapping
+- Knows the philosophy: errors are values, handle them explicitly
+
+</details>
+
+<details>
+<summary>🔗 Follow-up</summary>
+
+- `errors.Is()` and `errors.As()` for error inspection
+- `fmt.Errorf("context: %w", err)` for wrapping with context
+- Sentinel errors vs custom error types
+- `errors.Join()` in Go 1.20+
+
+</details>
+
+---
+
+## GO-E8 · The Struct That Couldn't Be Compared
+
+**Concept:** Structs — value semantics, comparability, and zero values
+
+<details>
+<summary>📋 Scenario</summary>
+
+```go
+type Config struct {
+    Name    string
+    Options map[string]string
+}
+
+a := Config{Name: "prod"}
+b := Config{Name: "prod"}
+if a == b { ... } // 💥 Compile error: cannot compare — struct contains map
+```
+
+</details>
+
+**Ask:** Why can't these structs be compared? What are your options?
+
+<details>
+<summary>✅ Expected Signals</summary>
+
+- Go structs are comparable only if **all fields** are comparable — maps, slices, and functions are not
+- **Options:**
+  1. `reflect.DeepEqual(a, b)` — works but slow and uses reflection
+  2. `cmp.Equal(a, b)` from `google/go-cmp` — better for tests, with options for custom comparison
+  3. Write a custom `Equal()` method
+- Knows that comparable structs can be used as map keys and in `==`
+- Zero value: `Config{}` has `Name: ""` and `Options: nil` (not empty map)
+
+</details>
+
+<details>
+<summary>🔗 Follow-up</summary>
+
+- `comparable` constraint in generics
+- Zero values for each type (empty string, 0, nil, false)
+- Struct embedding vs composition
+- Anonymous structs for one-off use
+
+</details>
+
+---
+
