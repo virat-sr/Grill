@@ -365,3 +365,254 @@ if a == b { ... } // 💥 Compile error: cannot compare — struct contains map
 
 ---
 
+## GO-E9 · The Deferred Close That Leaked the Error
+
+**Concept:** `defer` mechanics and evaluation order
+
+<details>
+<summary>📋 Scenario</summary>
+
+```go
+func writeFile(name string, data []byte) error {
+    f, err := os.Create(name)
+    if err != nil {
+        return err
+    }
+    defer f.Close()
+
+    _, err = f.Write(data)
+    return err
+}
+```
+
+The file appears to write successfully but data is sometimes truncated. The `defer f.Close()` error (flush failure) is silently discarded.
+
+</details>
+
+**Ask:** What's wrong with deferring `Close()` here? How do you capture the error?
+
+<details>
+<summary>✅ Expected Signals</summary>
+
+- `defer f.Close()` discards the error from `Close()` — if the OS buffer hasn't flushed, data loss occurs
+- **Fix:** use named return values and check close error:
+  ```go
+  func writeFile(name string, data []byte) (err error) {
+      f, err := os.Create(name)
+      if err != nil { return err }
+      defer func() {
+          if cerr := f.Close(); err == nil { err = cerr }
+      }()
+      _, err = f.Write(data)
+      return err
+  }
+  ```
+- Deferred functions run in LIFO order
+- Arguments to deferred functions are evaluated immediately, not at execution time
+
+</details>
+
+<details>
+<summary>🔗 Follow-up</summary>
+
+- `defer` argument evaluation timing
+- `defer` in loops (resource accumulation)
+- `defer` with named return values for error wrapping
+- `os.File.Sync()` for explicit flush before close
+
+</details>
+
+---
+
+## GO-E10 · The JSON That Lost Its Fields
+
+**Concept:** Struct tags and JSON marshaling
+
+<details>
+<summary>📋 Scenario</summary>
+
+```go
+type User struct {
+    name     string
+    email    string
+    IsAdmin  bool
+}
+
+data, _ := json.Marshal(User{name: "Alice", email: "alice@co.com", IsAdmin: true})
+// Output: {"IsAdmin":true} — name and email are missing!
+```
+
+</details>
+
+**Ask:** Why are `name` and `email` missing from the JSON output?
+
+<details>
+<summary>✅ Expected Signals</summary>
+
+- `json.Marshal` only serializes **exported** fields (starting with uppercase)
+- `name` and `email` are unexported (lowercase) → invisible to `encoding/json` via reflection
+- **Fix:** export and add struct tags:
+  ```go
+  type User struct {
+      Name    string `json:"name"`
+      Email   string `json:"email"`
+      IsAdmin bool   `json:"is_admin"`
+  }
+  ```
+- `omitempty` tag to skip zero values: `json:"name,omitempty"`
+
+</details>
+
+<details>
+<summary>🔗 Follow-up</summary>
+
+- Struct tags for other packages (db, yaml, validate)
+- `json:"-"` to exclude a field
+- Custom `MarshalJSON`/`UnmarshalJSON` for complex types
+- `json.RawMessage` for delayed parsing
+
+</details>
+
+---
+
+## GO-E11 · The Pointer Receiver That Couldn't Satisfy the Interface
+
+**Concept:** Value receivers vs pointer receivers
+
+<details>
+<summary>📋 Scenario</summary>
+
+```go
+type Logger interface { Log(msg string) }
+
+type FileLogger struct { path string }
+func (f *FileLogger) Log(msg string) { ... } // Pointer receiver
+
+var l Logger = FileLogger{path: "/tmp/log"} // 💥 Compile error!
+```
+
+</details>
+
+**Ask:** Why can't `FileLogger` (value) satisfy the `Logger` interface when the method has a pointer receiver?
+
+<details>
+<summary>✅ Expected Signals</summary>
+
+- A pointer receiver method is only in the **pointer's** method set, not the value's
+- `*FileLogger` satisfies `Logger`, but `FileLogger` does not
+- **Fix:** `var l Logger = &FileLogger{path: "/tmp/log"}`
+- Reverse works: a value receiver method is in both the value's and pointer's method set
+- **Rule of thumb:** if any method needs a pointer receiver, make them all pointer receivers for consistency
+
+</details>
+
+<details>
+<summary>🔗 Follow-up</summary>
+
+- When to use pointer vs value receivers (mutation, large structs, consistency)
+- Interface satisfaction is implicit — no `implements` keyword
+- Empty interface `interface{}` / `any` and type assertions
+
+</details>
+
+---
+
+## GO-E12 · The String Builder That Allocated 1000 Times
+
+**Concept:** String concatenation performance
+
+<details>
+<summary>📋 Scenario</summary>
+
+```go
+result := ""
+for _, s := range thousandStrings {
+    result += s // O(n²) — creates a new string on every iteration
+}
+```
+
+Profile shows this loop takes 500ms and makes 1000 allocations for a simple string join.
+
+</details>
+
+**Ask:** Why is `+=` for strings slow? What's the idiomatic way?
+
+<details>
+<summary>✅ Expected Signals</summary>
+
+- Strings in Go are **immutable** — `+=` creates a new string and copies all previous bytes each time → O(n²)
+- **Fix:** `strings.Builder`:
+  ```go
+  var b strings.Builder
+  for _, s := range thousandStrings {
+      b.WriteString(s)
+  }
+  result := b.String()
+  ```
+- For simple joins: `strings.Join(thousandStrings, "")`
+- `strings.Builder` pre-allocate: `b.Grow(estimatedSize)`
+
+</details>
+
+<details>
+<summary>🔗 Follow-up</summary>
+
+- `strings.Builder` vs `bytes.Buffer` (Builder prevents accidental copying)
+- `fmt.Sprintf` overhead for formatting
+- String internals: header = pointer + length (no capacity, immutable)
+
+</details>
+
+---
+
+## GO-E13 · The Init Function That Made Testing Impossible
+
+**Concept:** `init()` function and package initialization
+
+<details>
+<summary>📋 Scenario</summary>
+
+```go
+var db *sql.DB
+
+func init() {
+    var err error
+    db, err = sql.Open("postgres", os.Getenv("DATABASE_URL"))
+    if err != nil {
+        log.Fatal(err)
+    }
+}
+```
+
+Tests fail because `DATABASE_URL` isn't set in CI. Can't mock the DB because `init()` runs before `TestMain`. Can't import the package without connecting to a real database.
+
+</details>
+
+**Ask:** Why is `init()` problematic here? What's the alternative?
+
+<details>
+<summary>✅ Expected Signals</summary>
+
+- `init()` runs at package import time — before any test setup, before `main()`, can't be controlled
+- `log.Fatal` in `init` kills the test process
+- **Fix:** explicit initialization — pass dependencies via constructor:
+  ```go
+  func NewApp(db *sql.DB) *App { ... }
+  ```
+- `init()` acceptable for: registering drivers (`_ "github.com/lib/pq"`), setting defaults
+- Not acceptable for: I/O, network calls, anything that can fail
+
+</details>
+
+<details>
+<summary>🔗 Follow-up</summary>
+
+- Multiple `init()` functions in one package (run in source file order)
+- `TestMain(m *testing.M)` for test setup
+- Dependency injection patterns in Go
+- Build tags for conditional initialization
+
+</details>
+
+---
+
