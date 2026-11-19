@@ -616,3 +616,110 @@ Tests fail because `DATABASE_URL` isn't set in CI. Can't mock the DB because `in
 
 ---
 
+## GO-E14 · The Type Assertion That Panicked
+
+**Concept:** Type assertions and type switches
+
+<details>
+<summary>📋 Scenario</summary>
+
+```go
+func process(data interface{}) {
+    s := data.(string)  // 💥 Panics when data is an int!
+    fmt.Println(strings.ToUpper(s))
+}
+```
+
+</details>
+
+**Ask:** How do you safely handle type assertions? When do you use a type switch instead?
+
+<details>
+<summary>✅ Expected Signals</summary>
+
+- Single-value assertion panics on mismatch. Two-value form is safe:
+  ```go
+  s, ok := data.(string)
+  if !ok {
+      // handle non-string
+  }
+  ```
+- **Type switch** for multiple types:
+  ```go
+  switch v := data.(type) {
+  case string:  ...
+  case int:     ...
+  default:      ...
+  }
+  ```
+- Prefer `any` (Go 1.18+) over `interface{}`
+- Knows type assertions work on interfaces, not concrete types
+
+</details>
+
+<details>
+<summary>🔗 Follow-up</summary>
+
+- `any` as alias for `interface{}`
+- Generics (Go 1.18+) reducing the need for `interface{}`
+- `errors.As()` as a type assertion for error chains
+- Performance cost of type assertions vs generics
+
+</details>
+
+---
+
+## GO-E15 · The Goroutine That Printed Nothing
+
+**Concept:** `sync.WaitGroup` and goroutine synchronization
+
+<details>
+<summary>📋 Scenario</summary>
+
+```go
+func main() {
+    for i := 0; i < 5; i++ {
+        go func(n int) {
+            fmt.Println(n)
+        }(i)
+    }
+    // Program exits immediately — no output!
+}
+```
+
+</details>
+
+**Ask:** Why is there no output? How do you wait for goroutines to finish?
+
+<details>
+<summary>✅ Expected Signals</summary>
+
+- `main()` exits before goroutines have a chance to run — the Go runtime doesn't wait for goroutines
+- **Fix:** `sync.WaitGroup`:
+  ```go
+  var wg sync.WaitGroup
+  for i := 0; i < 5; i++ {
+      wg.Add(1)
+      go func(n int) {
+          defer wg.Done()
+          fmt.Println(n)
+      }(i)
+  }
+  wg.Wait()
+  ```
+- **Gotcha:** `wg.Add(1)` must be called **before** `go func()`, not inside the goroutine
+- Output order is non-deterministic
+
+</details>
+
+<details>
+<summary>🔗 Follow-up</summary>
+
+- Channels as an alternative synchronization mechanism
+- `errgroup.Group` for goroutines that return errors
+- `context.Context` for cancellation
+- `sync.Once` for one-time initialization
+
+</details>
+
+---
