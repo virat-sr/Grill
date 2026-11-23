@@ -139,3 +139,219 @@ An API handler creates a context with 5-second timeout, passes it to the DB quer
 
 ---
 
+## GO-M4 · The Test That Passed Alone But Failed Together
+
+**Concept:** Testing — table-driven tests, test isolation, race detection
+
+<details>
+<summary>📋 Scenario</summary>
+
+A test for a caching function passes individually but fails when run with the full test suite. The cache uses a package-level `map`. Another test in the same package modifies it. `go test -race` shows data races.
+
+</details>
+
+**Ask:** How do you structure Go tests for isolation? What testing patterns does Go favor?
+
+<details>
+<summary>✅ Expected Signals</summary>
+
+- Package-level state shared across tests → not isolated. **Fix:** inject dependencies, don't use globals
+- **Table-driven tests:**
+  ```go
+  tests := []struct {
+      name   string
+      input  int
+      want   int
+  }{
+      {"positive", 5, 25},
+      {"zero", 0, 0},
+  }
+  for _, tt := range tests {
+      t.Run(tt.name, func(t *testing.T) {
+          got := square(tt.input)
+          if got != tt.want { t.Errorf(...) }
+      })
+  }
+  ```
+- `t.Parallel()` for concurrent subtests
+- `go test -race` in CI always
+- `t.Cleanup()` for per-test teardown (Go 1.14+)
+
+</details>
+
+<details>
+<summary>🔗 Follow-up</summary>
+
+- `testify` assertions vs stdlib
+- `httptest.NewServer` for HTTP testing
+- `-count=1` to disable test caching
+- `testing.B` for benchmarks, `testing.F` for fuzzing (Go 1.18+)
+
+</details>
+
+---
+
+## GO-M5 · The Interface With 15 Methods Nobody Implements
+
+**Concept:** Interface design — small interfaces, composition
+
+<details>
+<summary>📋 Scenario</summary>
+
+A team defines a `Repository` interface with 15 methods (CRUD for 5 entities). Every mock must implement all 15 methods. A new service only needs `GetUser` — but it must accept the full `Repository` interface.
+
+</details>
+
+**Ask:** How do you redesign this following Go idioms?
+
+<details>
+<summary>✅ Expected Signals</summary>
+
+- Go proverb: **"The bigger the interface, the weaker the abstraction"**
+- Split into small, focused interfaces:
+  ```go
+  type UserGetter interface { GetUser(ctx context.Context, id string) (User, error) }
+  type UserCreator interface { CreateUser(ctx context.Context, u User) error }
+  ```
+- Consumers declare the interface they need (at the call site), not the implementor
+- **Compose** when needed: `type UserStore interface { UserGetter; UserCreator }`
+- Accept interfaces, return structs
+- Knows `io.Reader`, `io.Writer`, `fmt.Stringer` as stdlib examples of small interfaces
+
+</details>
+
+<details>
+<summary>🔗 Follow-up</summary>
+
+- Interface embedding for composition
+- Implicit interface satisfaction (no `implements`)
+- Mocking with small interfaces (`gomock`, `testify/mock`)
+- `io.ReadCloser` as a composed interface example
+
+</details>
+
+---
+
+## GO-M6 · The Error That Lost Its Context
+
+**Concept:** Error wrapping, `errors.Is`, `errors.As`
+
+<details>
+<summary>📋 Scenario</summary>
+
+A service returns `fmt.Errorf("user query failed: %s", err)`. Upstream code tries `errors.Is(err, sql.ErrNoRows)` → always returns `false`. They resort to string matching: `strings.Contains(err.Error(), "no rows")`. Then someone changes the error message and the check breaks.
+
+</details>
+
+**Ask:** Why does `errors.Is` fail? How do you properly wrap and inspect errors?
+
+<details>
+<summary>✅ Expected Signals</summary>
+
+- `%s` formats the error as a string — loses the original error chain
+- **Fix:** use `%w` to wrap: `fmt.Errorf("user query failed: %w", err)`
+- `%w` preserves the error chain — `errors.Is(wrappedErr, sql.ErrNoRows)` now works
+- `errors.As` for extracting a specific error type:
+  ```go
+  var pgErr *pgconn.PgError
+  if errors.As(err, &pgErr) { ... }
+  ```
+- Multiple wrapping with `errors.Join()` (Go 1.20+)
+
+</details>
+
+<details>
+<summary>🔗 Follow-up</summary>
+
+- Sentinel errors (`var ErrNotFound = errors.New(...)`) vs custom error types
+- `errors.Unwrap` and the `Unwrap() error` interface
+- Multiple `%w` in Go 1.20+
+- When to wrap vs when to return a new error (API boundaries)
+
+</details>
+
+---
+
+## GO-M7 · The HTTP Handler That Shared State Unsafely
+
+**Concept:** HTTP handlers and concurrency
+
+<details>
+<summary>📋 Scenario</summary>
+
+```go
+type Handler struct {
+    requestCount int
+}
+
+func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+    h.requestCount++ // 💥 Data race — multiple goroutines
+    fmt.Fprintf(w, "Request #%d", h.requestCount)
+}
+```
+
+</details>
+
+**Ask:** Why is this a data race? How does Go's HTTP server handle concurrency?
+
+<details>
+<summary>✅ Expected Signals</summary>
+
+- `net/http` serves each request in its own **goroutine** — multiple goroutines access `h.requestCount` concurrently
+- **Fix:** `atomic.AddInt64(&h.requestCount, 1)` or `sync.Mutex`
+- Handler fields must be safe for concurrent access or immutable
+- `http.Request` is per-request (safe), `http.ResponseWriter` is per-request (safe), but handler struct fields are shared
+
+</details>
+
+<details>
+<summary>🔗 Follow-up</summary>
+
+- `http.HandlerFunc` adapter
+- Middleware pattern in Go (`func(next http.Handler) http.Handler`)
+- Request-scoped values via `context.Value`
+- `sync/atomic` for simple counters
+
+</details>
+
+---
+
+## GO-M8 · The JSON API That Was 10x Slower Than Expected
+
+**Concept:** Profiling with `pprof` and performance optimization
+
+<details>
+<summary>📋 Scenario</summary>
+
+A JSON API endpoint processes 1000 req/s. After adding a feature that returns a list of 500 items, latency jumps from 2ms to 50ms. `pprof` CPU profile shows 80% of time in `encoding/json.Marshal` and GC.
+
+</details>
+
+**Ask:** How do you diagnose and optimize this?
+
+<details>
+<summary>✅ Expected Signals</summary>
+
+- **Profile first:** `import _ "net/http/pprof"` + `go tool pprof http://localhost:6060/debug/pprof/profile`
+- `encoding/json` uses reflection → slow for hot paths
+- **Optimizations:**
+  1. Switch to `github.com/json-iterator/go` or `github.com/goccy/go-json` (drop-in, 3-5x faster)
+  2. `sync.Pool` for reusable buffers to reduce GC pressure
+  3. Pre-allocate slices: `make([]Item, 0, 500)` instead of growing
+  4. `json.NewEncoder(w).Encode()` streams directly to the writer (no intermediate buffer)
+- For GC: check `pprof/heap` for allocation-heavy code paths
+
+</details>
+
+<details>
+<summary>🔗 Follow-up</summary>
+
+- `pprof` heap vs CPU vs goroutine profiles
+- `sync.Pool` for reducing allocations
+- Struct-of-arrays vs array-of-structs for GC pressure
+- `go test -bench` for microbenchmarks with `b.ReportAllocs()`
+
+</details>
+
+---
+
