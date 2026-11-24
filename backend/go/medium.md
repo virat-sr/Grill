@@ -441,3 +441,244 @@ A dev rewrites utility functions to use generics: `Map[T, U]`, `Filter[T]`, `Red
 
 ---
 
+## GO-M11 · The Embed That Broke Encapsulation
+
+**Concept:** Struct embedding — promoted methods and unintended exposure
+
+<details>
+<summary>📋 Scenario</summary>
+
+```go
+type UserService struct {
+    *sql.DB // Embed for convenience
+}
+```
+
+A dev embeds `*sql.DB` to avoid writing wrapper methods for `Query`, `Exec`, etc. But now `UserService` exposes `Close()`, `Ping()`, `Stats()`, and every other `*sql.DB` method in its public API. A consumer calls `service.Close()` and kills the shared connection pool.
+
+</details>
+
+**Ask:** What's wrong with this embedding pattern? What's the alternative?
+
+<details>
+<summary>✅ Expected Signals</summary>
+
+- Embedding **promotes** all methods of the inner type to the outer type — it's not inheritance, it's composition with automatic delegation
+- Consumers get access to methods you didn't intend to expose
+- **Fix:** use a named field instead:
+  ```go
+  type UserService struct {
+      db *sql.DB // unexported, not embedded
+  }
+  ```
+- Only expose the methods you want via explicit wrapper methods
+- Embedding is appropriate for: implementing interfaces (`io.ReadCloser` from embedded `Reader` + `Closer`), test helpers, extending behavior
+
+</details>
+
+<details>
+<summary>🔗 Follow-up</summary>
+
+- Embedding interfaces vs embedding structs
+- Method set implications of embedding
+- Embedding for interface satisfaction in test mocks
+- "Favor composition over inheritance" in Go
+
+</details>
+
+---
+
+## GO-M12 · The Goroutine Pool That Was Just Channels
+
+**Concept:** Worker pool pattern with channels
+
+<details>
+<summary>📋 Scenario</summary>
+
+A service needs to process 10,000 URLs but can only have 50 concurrent HTTP connections (upstream rate limit). A dev launches 10,000 goroutines and throttles with a semaphore channel. Memory spikes to 2GB from goroutine stacks.
+
+</details>
+
+**Ask:** Design a worker pool that limits concurrency and memory.
+
+<details>
+<summary>✅ Expected Signals</summary>
+
+```go
+func workerPool(urls []string, workers int) []Result {
+    jobs := make(chan string, workers)
+    results := make(chan Result, len(urls))
+
+    var wg sync.WaitGroup
+    for i := 0; i < workers; i++ {
+        wg.Add(1)
+        go func() {
+            defer wg.Done()
+            for url := range jobs {
+                results <- fetch(url)
+            }
+        }()
+    }
+
+    for _, url := range urls {
+        jobs <- url
+    }
+    close(jobs)
+    wg.Wait()
+    close(results)
+    // collect results...
+}
+```
+
+- Fixed number of goroutines, jobs fed via channel
+- **Alternative:** `errgroup.Group` with `SetLimit(50)` (simpler)
+- Semaphore pattern (`chan struct{}` with capacity) is simpler for one-off throttling
+
+</details>
+
+<details>
+<summary>🔗 Follow-up</summary>
+
+- `golang.org/x/sync/errgroup` with `SetLimit`
+- `golang.org/x/sync/semaphore` for weighted concurrency limits
+- Backpressure: what happens when results channel is full
+- Graceful shutdown with `context.Context`
+
+</details>
+
+---
+
+## GO-M13 · The Config Reload That Raced
+
+**Concept:** `atomic.Value` and safe config hot-reloading
+
+<details>
+<summary>📋 Scenario</summary>
+
+A service watches a config file and updates a global `var config Config`. Handlers read the config without synchronization. Under load, some handlers see partially-updated configs — half old, half new values — causing inconsistent behavior.
+
+</details>
+
+**Ask:** How do you safely hot-reload config in a concurrent Go service?
+
+<details>
+<summary>✅ Expected Signals</summary>
+
+```go
+var configStore atomic.Pointer[Config] // Go 1.19+
+
+// Writer (file watcher):
+func reloadConfig() {
+    newCfg := parseConfigFile()
+    configStore.Store(newCfg)
+}
+
+// Reader (any goroutine):
+func handler() {
+    cfg := configStore.Load()
+    // cfg is a consistent snapshot — either all old or all new
+}
+```
+
+- Atomic pointer swap: readers always get a **consistent** config snapshot
+- No mutex needed for reads — lock-free
+- Old config is GC'd when no readers reference it
+- For pre-1.19: `atomic.Value` with type assertion on load
+
+</details>
+
+<details>
+<summary>🔗 Follow-up</summary>
+
+- `fsnotify` for file watching
+- `viper` library for config management
+- Signal-based reload (`SIGHUP`)
+- Testing config reload with race detector
+
+</details>
+
+---
+
+## GO-M14 · The Database Migration That Panicked in Production
+
+**Concept:** `panic` vs `error` — when to use each
+
+<details>
+<summary>📋 Scenario</summary>
+
+A dev uses `panic("migration failed")` when a DB migration fails during startup. In development, it's fine — the panic is visible. In production under a process supervisor, the panic restarts the pod repeatedly, and the actual error message is lost in the crash output.
+
+</details>
+
+**Ask:** When is `panic` appropriate in Go? What's the alternative here?
+
+<details>
+<summary>✅ Expected Signals</summary>
+
+**`panic` is appropriate for:**
+- Truly unrecoverable programmer errors (index out of bounds, nil dereference)
+- Failed invariants that indicate a bug (not a runtime condition)
+
+**NOT appropriate for:**
+- Expected failures (network, file, DB errors) → return `error`
+- Startup failures → `log.Fatal()` or return error from `main`
+
+**Fix:** `if err := migrate(db); err != nil { log.Fatalf("migration failed: %v", err) }`
+
+- `recover()` can catch panics in deferred functions — used in HTTP servers to prevent one request from crashing the whole server
+- Knows that `log.Fatal` calls `os.Exit(1)` — deferred functions don't run
+
+</details>
+
+<details>
+<summary>🔗 Follow-up</summary>
+
+- `recover()` in middleware for HTTP panic recovery
+- `panic`/`recover` for simplifying recursive parser error handling
+- Why Go doesn't have exceptions
+- `log.Fatal` vs `os.Exit` vs `panic`
+
+</details>
+
+---
+
+## GO-M15 · The gRPC Server That Returned map[string]interface{}
+
+**Concept:** Protocol Buffers and code generation in Go
+
+<details>
+<summary>📋 Scenario</summary>
+
+A team builds a gRPC service but the response handler returns `map[string]interface{}` and manually converts it to a Protobuf message. The code is fragile — adding a new field requires changes in 3 places (proto file, conversion, handler). Type mismatches cause runtime panics.
+
+</details>
+
+**Ask:** How should generated Protobuf types be used in Go? What's the idiomatic pattern?
+
+<details>
+<summary>✅ Expected Signals</summary>
+
+- Protobuf generates Go structs — use them directly, don't convert from generic maps
+- Define the response in `.proto`, generate with `protoc-gen-go-grpc`, return the generated type:
+  ```go
+  func (s *server) GetUser(ctx context.Context, req *pb.GetUserRequest) (*pb.UserResponse, error) {
+      user, err := s.db.GetUser(ctx, req.GetId())
+      return &pb.UserResponse{Name: user.Name, Email: user.Email}, err
+  }
+  ```
+- Changes: add field to `.proto` → `protoc` regenerates → update handler → done
+- Knows `protojson` for JSON serialization of proto messages (not `encoding/json`)
+
+</details>
+
+<details>
+<summary>🔗 Follow-up</summary>
+
+- `buf` tool for proto management vs raw `protoc`
+- gRPC interceptors (middleware equivalent)
+- `connect-go` as a simpler gRPC-compatible alternative
+- Proto field presence (`optional` keyword in proto3)
+
+</details>
+
+---
