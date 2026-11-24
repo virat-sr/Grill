@@ -355,3 +355,89 @@ A JSON API endpoint processes 1000 req/s. After adding a feature that returns a 
 
 ---
 
+## GO-M9 · The Middleware That Couldn't Read the Body Twice
+
+**Concept:** `io.Reader` and the stream-once nature of HTTP bodies
+
+<details>
+<summary>📋 Scenario</summary>
+
+Logging middleware reads `r.Body` to log the request payload. The actual handler then tries to decode the body → empty. All POST/PUT handlers receive empty bodies.
+
+</details>
+
+**Ask:** Why does reading the body consume it? How do you log request bodies in middleware safely?
+
+<details>
+<summary>✅ Expected Signals</summary>
+
+- `r.Body` is an `io.ReadCloser` — a stream, not a buffer. Once read, it's consumed
+- **Fix:** read and replace:
+  ```go
+  bodyBytes, _ := io.ReadAll(r.Body)
+  r.Body.Close()
+  r.Body = io.NopCloser(bytes.NewBuffer(bodyBytes))
+  log.Info("body", string(bodyBytes))
+  ```
+- `io.NopCloser` wraps a Reader to satisfy `ReadCloser` interface
+- **Alternative:** `io.TeeReader` to read and forward simultaneously
+- Knows this is a general `io.Reader` pattern, not just HTTP-specific
+
+</details>
+
+<details>
+<summary>🔗 Follow-up</summary>
+
+- `io.TeeReader`, `io.MultiReader`, `io.Pipe`
+- `io.LimitReader` for request size limits
+- Body size limits in production (`http.MaxBytesReader`)
+- Streaming large bodies without buffering
+
+</details>
+
+---
+
+## GO-M10 · The Generics That Made the Code Worse
+
+**Concept:** Generics (Go 1.18+) — when to use and when to avoid
+
+<details>
+<summary>📋 Scenario</summary>
+
+A dev rewrites utility functions to use generics: `Map[T, U]`, `Filter[T]`, `Reduce[T, U]`. Code review flags: (1) the callsites are now harder to read with type parameters, (2) one generic function does exactly what a `for` loop does in 3 lines, and (3) the team has to learn generics syntax to maintain it.
+
+</details>
+
+**Ask:** When do generics improve Go code, and when are they over-engineering?
+
+<details>
+<summary>✅ Expected Signals</summary>
+
+**Good uses:**
+- Data structure libraries (`set[T]`, `heap[T]`, `cache[K, V]`)
+- Functions that work on multiple types with the same behavior (`slices.Sort`, `maps.Keys`)
+- Type-safe containers that previously used `interface{}`
+
+**Bad uses:**
+- Wrapping a simple `for` loop — Go favors explicit loops
+- When only 1-2 concrete types are used — just write concrete functions
+- When it makes the API harder to read
+
+- `any` as a constraint = `interface{}`
+- `comparable` constraint for map keys
+- `slices` and `maps` packages in stdlib (Go 1.21+)
+
+</details>
+
+<details>
+<summary>🔗 Follow-up</summary>
+
+- Type constraints with interfaces (`~int | ~float64`)
+- `constraints` package
+- Generic type inference limitations
+- Generics vs code generation (`go generate`)
+
+</details>
+
+---
+
