@@ -472,3 +472,191 @@ A service caches parsed protobuf responses in a `map[string]*Response`. Cache gr
 
 ---
 
+## GO-H12 · The Duplicate Work That 100 Goroutines Did
+
+**Concept:** `singleflight` for deduplicating concurrent work
+
+<details>
+<summary>📋 Scenario</summary>
+
+A popular endpoint fetches user data from a slow upstream API (200ms). During a cache miss, 100 concurrent requests for the same user each call the upstream — 100 identical API calls. Upstream rate-limits your service.
+
+</details>
+
+**Ask:** How do you ensure only one call to the upstream, sharing the result with all waiters?
+
+<details>
+<summary>✅ Expected Signals</summary>
+
+```go
+import "golang.org/x/sync/singleflight"
+
+var group singleflight.Group
+
+func getUser(id string) (*User, error) {
+    result, err, shared := group.Do(id, func() (interface{}, error) {
+        return fetchFromUpstream(id) // Only one call per key
+    })
+    user := result.(*User)
+    _ = shared // true if result was shared with other callers
+    return user, err
+}
+```
+
+- All concurrent callers for the same key block until the first call completes, then get the same result
+- `group.DoChan` for non-blocking variant
+- **Gotcha:** if the upstream call fails, all waiters get the error — consider a retry wrapper
+- Combine with caching: check cache → `singleflight` on miss → populate cache
+
+</details>
+
+<details>
+<summary>🔗 Follow-up</summary>
+
+- `singleflight.Forget` for removing in-flight entries (force refresh)
+- `singleflight` vs `sync.Once` (Once is global, singleflight is per-key)
+- Request coalescing in CDNs (same concept)
+- Cache stampede prevention combining `singleflight` + probabilistic early expiry
+
+</details>
+
+---
+
+## GO-H13 · The Binary That Was 100MB
+
+**Concept:** Binary size optimization — static linking, stripping, build tags
+
+<details>
+<summary>📋 Scenario</summary>
+
+A Go CLI tool's binary is 100MB. It's distributed to edge servers with 256MB disk. Build includes: debug symbols, gRPC with protobuf, Prometheus metrics, and 3 unused dependencies. Docker image is 400MB with the Go base image.
+
+</details>
+
+**Ask:** How do you reduce the binary size? What's the minimum viable build?
+
+<details>
+<summary>✅ Expected Signals</summary>
+
+| Technique | Savings |
+|-----------|---------|
+| `go build -ldflags="-s -w"` (strip debug + symbol tables) | ~30% |
+| `CGO_ENABLED=0` (pure Go, static binary) | Smaller, simpler |
+| Remove unused deps (`go mod tidy`) | Varies |
+| `upx` compression (controversial: slower startup) | ~60% |
+| Multi-stage Docker: `FROM scratch` or `distroless` | 100MB → 15MB image |
+| `go build -trimpath` (remove build path from binary) | Marginal + security |
+
+- `go tool nm` and `go tool objdump` to find what's in the binary
+- Dep analysis: `goweight` tool shows size per dependency
+- For extreme: `tinygo` for embedded (not general-purpose)
+
+</details>
+
+<details>
+<summary>🔗 Follow-up</summary>
+
+- `FROM scratch` Docker images (needs static linking, CA certs, timezone data)
+- `distroless` base images (Google's minimal images)
+- Build tags for conditional compilation (`//go:build !debug`)
+- PGO (Profile-Guided Optimization) in Go 1.20+ for perf, not size
+
+</details>
+
+---
+
+## GO-H14 · The Distributed Lock That Wasn't Distributed
+
+**Concept:** Distributed systems patterns — leader election, distributed locking
+
+<details>
+<summary>📋 Scenario</summary>
+
+A cron job runs in 3 replicas. Each replica uses `sync.Mutex` to prevent concurrent execution — but that only works within one process. All 3 replicas run the job simultaneously, sending triplicate emails to customers.
+
+</details>
+
+**Ask:** Design a distributed lock or leader election for this use case.
+
+<details>
+<summary>✅ Expected Signals</summary>
+
+**Option 1 — Redis distributed lock (Redlock pattern):**
+```go
+locked, err := redis.SetNX(ctx, "job:daily-email", instanceID, 30*time.Second).Result()
+if !locked { return } // Another instance holds the lock
+defer redis.Del(ctx, "job:daily-email")
+```
+
+**Option 2 — Postgres advisory lock:**
+```sql
+SELECT pg_try_advisory_lock(42)
+```
+Works if all replicas share a DB.
+
+**Option 3 — Leader election via Kubernetes Lease API:**
+One replica becomes leader, only leader runs the job. Others are standby.
+
+- **Gotcha:** Redis lock without TTL → deadlock if holder crashes. Always set TTL.
+- **Gotcha:** lock can expire while job is running → use a lock renewal goroutine
+- Knows Redlock is debated (Martin Kleppmann vs Redis) — for cron jobs, simple `SETNX + TTL` is sufficient
+
+</details>
+
+<details>
+<summary>🔗 Follow-up</summary>
+
+- Fencing tokens for distributed locks
+- `etcd` for consensus-based leader election
+- `hashicorp/raft` for embedded Raft
+- Idempotent job design (no lock needed if safe to run twice)
+
+</details>
+
+---
+
+## GO-H15 · The API Gateway That Leaked Goroutines for Months
+
+**Concept:** Goroutine lifecycle management and leak detection in production
+
+<details>
+<summary>📋 Scenario</summary>
+
+An API gateway proxies requests to 50 microservices. After 3 months, it uses 8GB RAM. `pprof/goroutine` shows 2 million goroutines, most stuck on `select` or channel operations. The leak is slow — 500 goroutines/hour — so it wasn't caught in testing.
+
+</details>
+
+**Ask:** How do you find the leak source, fix it, and prevent recurrence?
+
+<details>
+<summary>✅ Expected Signals</summary>
+
+**Diagnosis:**
+1. `curl localhost:6060/debug/pprof/goroutine?debug=2` → shows stack traces of all goroutines grouped by state
+2. Find the most common stack trace → that's the leak
+3. Common cause: goroutine waiting on a channel/context that's never cancelled
+
+**Common leak patterns in a gateway:**
+- Request-scoped goroutine started but parent context not propagated → goroutine outlives the request
+- `time.After` in a `select` without cleanup (creates a timer goroutine per tick)
+- WebSocket/SSE reader goroutine not stopped on client disconnect
+
+**Prevention:**
+- `goleak` in test suite: `defer goleak.VerifyNone(t)` — fails test if goroutines leak
+- Prometheus gauge for `runtime.NumGoroutine()` with alerting
+- Code review rule: every `go func()` must have a cancellation path (context or done channel)
+- `errgroup` or `context.WithCancel` for all concurrent work
+
+</details>
+
+<details>
+<summary>🔗 Follow-up</summary>
+
+- `time.After` leak (use `time.NewTimer` + `timer.Stop()` in `select`)
+- `net/http` client `Transport` configuration (`MaxIdleConns`, `IdleConnTimeout`)
+- Goroutine dump analysis tools (`panicparse`, `goroutine-inspect`)
+- PGO (Profile-Guided Optimization) for identifying hot paths
+
+</details>
+
+---
