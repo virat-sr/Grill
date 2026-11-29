@@ -118,3 +118,163 @@ A handler reads from a shared `map[string]*User` populated at startup. It's "rea
 
 ---
 
+## GO-H4 · The Reflect-Based Router That Panicked on Nil
+
+**Concept:** `reflect` package — when to use, performance cost, common pitfalls
+
+<details>
+<summary>📋 Scenario</summary>
+
+A team builds a generic request router using `reflect` to call handler functions dynamically. It works for most types but panics when a handler returns `(*MyError)(nil)` as an `error` interface — `reflect.ValueOf(result).IsNil()` panics because the value is an interface, not a pointer.
+
+</details>
+
+**Ask:** When is `reflect` justified in Go, and what are the common traps?
+
+<details>
+<summary>✅ Expected Signals</summary>
+
+- `reflect.ValueOf(interface).IsNil()` panics if the Kind is not a pointer, chan, func, map, or slice — must check Kind first
+- For the nil interface problem: check `reflect.ValueOf(result).Kind() == reflect.Ptr && reflect.ValueOf(result).IsNil()`
+- **Performance:** reflect is 10-100x slower than direct calls — avoid in hot paths
+- **Justified uses:** ORM field mapping, serialization libraries, test assertion libraries, dependency injection
+- **Not justified:** when generics or interfaces can do the job
+
+</details>
+
+<details>
+<summary>🔗 Follow-up</summary>
+
+- `reflect.Type` vs `reflect.Value`
+- `reflect.StructTag` parsing
+- `unsafe.Pointer` for bypassing reflect (extreme optimization)
+- Generics reducing reflect usage since Go 1.18
+
+</details>
+
+---
+
+## GO-H5 · The Connection Pool That Exhausted Under Spiky Load
+
+**Concept:** `database/sql` connection pool tuning
+
+<details>
+<summary>📋 Scenario</summary>
+
+A Go service uses `database/sql` with Postgres. Normal: 100 req/s, fine. During a marketing campaign: 2000 req/s spike. Requests start timing out. Postgres logs show 500 connections (pg's max). After the spike, idle connections linger and Postgres complains. The pool never converges back to normal.
+
+</details>
+
+**Ask:** How does `database/sql` manage connections, and how do you tune it for spiky workloads?
+
+<details>
+<summary>✅ Expected Signals</summary>
+
+```go
+db.SetMaxOpenConns(100)         // Hard cap — prevents exhausting PG
+db.SetMaxIdleConns(25)          // Keep 25 warm for fast reuse
+db.SetConnMaxLifetime(5 * time.Minute)  // Rotate connections
+db.SetConnMaxIdleTime(1 * time.Minute)  // Close idle faster during low traffic
+```
+
+- `MaxOpenConns` = 0 (default) means **unlimited** — will open connections until PG refuses
+- **Spike handling:** pool queues requests when at max — set `context.WithTimeout` on queries so they fail fast rather than queue indefinitely
+- Monitor with `db.Stats()`: `InUse`, `Idle`, `WaitCount`, `WaitDuration`
+- Use PgBouncer as an external connection pooler for multi-service environments
+
+</details>
+
+<details>
+<summary>🔗 Follow-up</summary>
+
+- `pgx` vs `database/sql` for Postgres (pgx has native pool management)
+- `ConnMaxIdleTime` (Go 1.15+) for connection reaping
+- Prepared statement caching across connections
+- Connection pool per-query timeout patterns
+
+</details>
+
+---
+
+## GO-H6 · The Middleware Chain That Copied the Request 5 Times
+
+**Concept:** High-performance HTTP middleware — zero-copy, `http.Handler` composition
+
+<details>
+<summary>📋 Scenario</summary>
+
+An HTTP pipeline: auth middleware, logging middleware, rate limiter, CORS, then handler. Each middleware reads and replaces `r.Body` to log or validate it. `pprof` shows 40% of CPU time in `io.ReadAll` and `bytes.Buffer` allocations. Memory allocations per request: 2MB (the body is 400KB, copied 5 times).
+
+</details>
+
+**Ask:** How do you build a zero-copy middleware chain?
+
+<details>
+<summary>✅ Expected Signals</summary>
+
+- Don't read the body in middleware unless absolutely necessary
+- **For logging:** log only metadata (method, path, headers, content-length) — not the full body
+- **For validation:** use `io.TeeReader` to validate while streaming to the handler:
+  ```go
+  hashReader := io.TeeReader(r.Body, hasher)
+  r.Body = io.NopCloser(hashReader)
+  ```
+- **For rate limiting:** don't need the body — check headers/token only
+- `http.MaxBytesReader` to limit body size without reading it all
+- If body must be read: read once into `sync.Pool`-allocated buffer, attach to `r.Context()`
+
+</details>
+
+<details>
+<summary>🔗 Follow-up</summary>
+
+- `http.ResponseWriter` wrapping for response logging (`httpsnoop`)
+- `io.Pipe` for streaming transforms
+- `chi` or `gorilla/mux` middleware patterns
+- `net/http` internals: how `ServeHTTP` is called per connection
+
+</details>
+
+---
+
+## GO-H7 · The Service Mesh Sidecar That Doubled Latency
+
+**Concept:** gRPC performance — connection management, multiplexing, load balancing
+
+<details>
+<summary>📋 Scenario</summary>
+
+A gRPC service-to-service call takes 2ms direct but 10ms through an Envoy sidecar. Investigation: each gRPC call opens a new HTTP/2 connection (no reuse). The service creates a new `grpc.ClientConn` per request instead of reusing one. Connection setup (TLS handshake + HTTP/2 negotiation) is 8ms.
+
+</details>
+
+**Ask:** How does gRPC connection management work in Go, and how do you optimize it?
+
+<details>
+<summary>✅ Expected Signals</summary>
+
+- `grpc.ClientConn` multiplexes many RPCs over one HTTP/2 connection — create **one per target service**, not per request
+- Connection creation includes TLS handshake + HTTP/2 negotiation → expensive
+- **Fix:** create `ClientConn` at startup, inject into handlers:
+  ```go
+  conn, _ := grpc.Dial("service:50051", grpc.WithTransportCredentials(...))
+  defer conn.Close()
+  client := pb.NewUserServiceClient(conn) // Reuse this
+  ```
+- For load balancing: `grpc.WithDefaultServiceConfig` with round-robin policy (gRPC uses HTTP/2 → L7 load balancer OR client-side balancing, NOT L4)
+- `keepalive.ClientParameters` to prevent idle connection drops
+
+</details>
+
+<details>
+<summary>🔗 Follow-up</summary>
+
+- gRPC client-side load balancing with DNS resolver
+- gRPC interceptors for retry, circuit breaking
+- gRPC streaming (server, client, bidirectional) performance characteristics
+- `connect-go` as a lighter gRPC alternative
+
+</details>
+
+---
+
