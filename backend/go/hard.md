@@ -278,3 +278,197 @@ A gRPC service-to-service call takes 2ms direct but 10ms through an Envoy sideca
 
 ---
 
+## GO-H8 · The Struct That Wasted 40% of Its Memory
+
+**Concept:** Struct memory layout — padding, alignment, `unsafe.Sizeof`
+
+<details>
+<summary>📋 Scenario</summary>
+
+```go
+type Event struct {
+    Active    bool    // 1 byte
+    Timestamp int64   // 8 bytes
+    Type      byte    // 1 byte
+    Value     float64 // 8 bytes
+    ID        int32   // 4 bytes
+}
+```
+
+`unsafe.Sizeof(Event{})` returns 40 bytes, but the fields sum to 22. 18 bytes wasted on padding. With 10M events in memory: 180MB wasted.
+
+</details>
+
+**Ask:** Why is the struct 40 bytes? How do you minimize padding?
+
+<details>
+<summary>✅ Expected Signals</summary>
+
+- CPU requires fields aligned to their size (8-byte fields at 8-byte boundaries)
+- **Reorder by size descending:**
+  ```go
+  type Event struct {
+      Timestamp int64   // 8 bytes, offset 0
+      Value     float64 // 8 bytes, offset 8
+      ID        int32   // 4 bytes, offset 16
+      Active    bool    // 1 byte, offset 20
+      Type      byte    // 1 byte, offset 21
+      // 2 bytes padding to align struct to 8
+  }
+  ```
+  Now 24 bytes (40% smaller)
+- Use `fieldalignment` linter from `golang.org/x/tools/go/analysis`
+- Knows `structlayout` tool for visualizing struct layout
+
+</details>
+
+<details>
+<summary>🔗 Follow-up</summary>
+
+- `unsafe.Offsetof` and `unsafe.Alignof`
+- Cache line effects (64-byte cache lines, false sharing)
+- `structlayout-optimize` tool
+- When padding optimization matters (millions of objects) vs premature optimization
+
+</details>
+
+---
+
+## GO-H9 · The Graceful Shutdown That Wasn't
+
+**Concept:** Signal handling and graceful shutdown in production Go services
+
+<details>
+<summary>📋 Scenario</summary>
+
+A Go HTTP service handles SIGTERM but `http.Server.Shutdown()` returns immediately — in-flight requests are terminated. Investigation: the service also runs background workers (Kafka consumer, cron jobs) that aren't coordinated with the HTTP shutdown. Some messages are consumed but not fully processed.
+
+</details>
+
+**Ask:** Design full graceful shutdown for a Go service with HTTP + background workers.
+
+<details>
+<summary>✅ Expected Signals</summary>
+
+```go
+func main() {
+    ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
+    defer stop()
+
+    g, gCtx := errgroup.WithContext(ctx)
+
+    // HTTP server
+    g.Go(func() error {
+        <-gCtx.Done()
+        shutdownCtx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+        defer cancel()
+        return server.Shutdown(shutdownCtx) // Drains in-flight requests
+    })
+    g.Go(func() error { return server.ListenAndServe() })
+
+    // Kafka consumer
+    g.Go(func() error {
+        <-gCtx.Done()
+        return consumer.Close() // Commits offsets, stops consuming
+    })
+
+    g.Wait()
+}
+```
+
+- `signal.NotifyContext` (Go 1.16+) cancels the context on signal
+- `errgroup` coordinates shutdown of all components
+- `http.Server.Shutdown` **does** drain in-flight requests (up to the given timeout)
+- Each component gets the same cancellation signal via context
+
+</details>
+
+<details>
+<summary>🔗 Follow-up</summary>
+
+- Kubernetes `preStop` hook + `terminationGracePeriodSeconds`
+- Health check endpoint returning 503 during drain
+- `http.Server.RegisterOnShutdown` for cleanup callbacks
+- Draining persistent connections (WebSocket, gRPC streams)
+
+</details>
+
+---
+
+## GO-H10 · The Cgo Call That Blocked All Goroutines
+
+**Concept:** Cgo overhead and its effect on the Go scheduler
+
+<details>
+<summary>📋 Scenario</summary>
+
+A Go service calls a C image processing library via Cgo. Under load, goroutines that don't use Cgo start experiencing delays. `GOMAXPROCS` is 8, but `pprof` shows 50+ OS threads. The Go scheduler is creating extra threads because Cgo calls block the M (OS thread).
+
+</details>
+
+**Ask:** How does Cgo interact with the Go scheduler? What are the performance implications?
+
+<details>
+<summary>✅ Expected Signals</summary>
+
+- Cgo calls block the OS thread (M) — the Go scheduler can't preempt C code
+- Scheduler creates **new OS threads** to maintain `GOMAXPROCS` available P's → thread count grows unbounded under load
+- **Each Cgo call:** Go stack → C stack (stack switch overhead ~200ns), plus the GC can't scan C memory
+- **Mitigations:**
+  1. Limit concurrent Cgo calls with a semaphore
+  2. Batch operations to amortize Cgo overhead
+  3. Use a pure-Go alternative if performance is acceptable
+  4. For heavy C usage: run C code in a separate process, communicate via IPC/gRPC
+- `runtime.LockOSThread()` for C libraries that require thread-local state
+
+</details>
+
+<details>
+<summary>🔗 Follow-up</summary>
+
+- Cgo is not Go — the proverb and its implications
+- `#cgo LDFLAGS` and build complexity
+- `purego` for calling C without Cgo (via `syscall`)
+- FFI alternatives: `plugin` package, shared libraries
+
+</details>
+
+---
+
+## GO-H11 · The Cache That Grew Until OOM
+
+**Concept:** `sync.Pool`, bounded caches, and memory management strategies
+
+<details>
+<summary>📋 Scenario</summary>
+
+A service caches parsed protobuf responses in a `map[string]*Response`. Cache grows monotonically — entries are never evicted. After 48 hours, the service OOM-kills at 12GB. Adding a TTL-based eviction goroutine helps, but under high load the eviction goroutine can't keep up — it holds a mutex while iterating the entire map.
+
+</details>
+
+**Ask:** Design a memory-bounded cache for a high-throughput Go service.
+
+<details>
+<summary>✅ Expected Signals</summary>
+
+- **LRU cache with bounded size:** `github.com/hashicorp/golang-lru` or implement with `container/list` + `map` + `sync.Mutex`
+- **Sharded cache** for reducing lock contention: partition keys into N shards, each with its own mutex
+- For temporary objects: `sync.Pool` — objects are automatically reclaimed by GC between cycles (no explicit eviction needed)
+- For protobuf specifically: pool pre-allocated message objects, `proto.Reset()` to clear between uses
+- **Alternative:** off-heap with `mmap` or external cache (Redis) if Go GC pressure is the main issue
+- Monitor with `runtime.ReadMemStats`: `HeapInuse`, `HeapObjects`
+
+</details>
+
+<details>
+<summary>🔗 Follow-up</summary>
+
+- `sync.Pool` internals (per-P local pool + shared victim cache)
+- Generational `sync.Pool` behavior (cleaned up every 2 GC cycles)
+- `bigcache` or `freecache` for GC-friendly in-process caching
+- Cache stampede prevention with `singleflight`
+
+</details>
+
+---
+
