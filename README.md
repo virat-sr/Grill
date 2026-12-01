@@ -1,4 +1,4 @@
-# Interview Question Bank — SDE3 Fullstack
+# Grill Bank
 
 Scenario-based interview questions graded by difficulty. Each question tests a specific concept via a realistic industry scenario, includes expected answer signals, and lists follow-up topics to drill deeper.
 
